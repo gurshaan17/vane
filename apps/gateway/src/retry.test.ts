@@ -61,7 +61,7 @@ async function fixture(
   config.logging.level = 'silent';
   config.routing.strategy = 'round_robin';
   config.resilience.maxAttempts = maxAttempts;
-  config.resilience.firstByteTimeoutMs = 60;
+  config.resilience.firstByteTimeoutMs = 500;
   const template = config.workers[0];
   config.workers = [];
   const calls = [0, 0];

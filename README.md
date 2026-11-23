@@ -2,7 +2,7 @@
 
 Single-instance OpenAI-compatible inference gateway in TypeScript. The design is in [docs/SPEC.md](docs/SPEC.md); the delivery checklist is in [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
 
-The repository provides a validated HTTP gateway and a pooled JSON adapter to a mock worker, verified with the official OpenAI JavaScript SDK. Streaming, authentication, routing and retries are later phases. Use this scaffold locally until those protections are implemented.
+The repository provides an OpenAI-compatible gateway with pooled mock workers, official-SDK-verified JSON/SSE chat and model listing, baseline routing, bounded retries and per-worker circuit breakers. Authentication, caching, the admin plane and adaptive routing remain later phases; use it locally until those protections land.
 
 ## Requirements and installation
 
@@ -166,7 +166,7 @@ Each configured mock worker has separate runtime state: health, loaded upstream 
 
 Failed probes degrade an eligible worker; `health.unhealthyAfterFailures` consecutive failures (default 3) mark it unhealthy and clear its loaded models. An unhealthy worker needs `health.recoverAfterSuccesses` successful probes (default 2) to return as degraded, then a further normal probe can restore healthy status. Slow health probes above `health.degradedLatencyMs` (default 1000) and error rates above `health.degradedErrorRate` (default 0.2) retain degraded status. Degraded workers stay eligible; unhealthy, draining and missing-model workers are excluded. Dispatch uses the configured baseline routing strategy among eligible workers with available capacity.
 
-Dispatch reserves one in-flight count. The request lifecycle releases it once on response completion, failure, deadline or client disconnect, including SSE completion/failure. Client cancellations do not enter worker latency/error samples; upstream 4xx responses do not count as worker failures. Other upstream failures and timeouts update the passive error window immediately. Error rate uses the newest 50 outcomes within 60 seconds. EWMA uses `health.ewmaAlpha` (default 0.2); TTFT is recorded from streaming events. These observations are runtime state for later routing/admin work; circuit breaking is still pending.
+Dispatch reserves one in-flight count. The request lifecycle releases it once on response completion, failure, deadline or client disconnect, including SSE completion/failure. Client cancellations do not enter worker latency/error samples; upstream 4xx responses do not count as worker failures. Other upstream failures and timeouts update the passive error window immediately. Error rate uses the newest 50 outcomes within 60 seconds. EWMA uses `health.ewmaAlpha` (default 0.2); TTFT is recorded from streaming events. These observations feed circuit breakers; adaptive routing and admin views remain later work.
 
 Shutdown immediately marks workers draining and stops probes, then closes both pool types after active inference finishes. `/v1/models` uses the latest registry snapshot, so changes appear after probing. Bounded shutdown deadlines and a public drain endpoint remain later-phase work.
 
@@ -174,7 +174,7 @@ Shutdown immediately marks workers draining and stops probes, then closes both p
 
 `routing.strategy` selects `round_robin`, `least_in_flight` (the interim default), or `power_of_two`. Round-robin keeps an independent cursor per canonical model. Least-in-flight chooses the smallest count with random ties. Power-of-two samples distinct workers and chooses the lower count, also breaking ties randomly. Aliases share their canonical model's cursor.
 
-All strategies exclude unhealthy/draining workers, absent or unloaded models, open breakers, previously tried workers, and workers at `maxConcurrency`. Half-open breakers require an explicit admission policy; the breaker phase will provide trial limits. Selection and in-flight reservation happen synchronously, so concurrent requests cannot reserve the same final capacity slot. The existing lifecycle releases capacity once after JSON/SSE completion, failure or cancellation.
+All strategies exclude unhealthy/draining workers, absent or unloaded models, previously tried workers, workers whose breaker refuses admission, and workers at `maxConcurrency`. Open breakers receive no ordinary traffic; an open breaker becomes half-open lazily when its backoff expires, and at most `resilience.breaker.halfOpenMax` trial requests reserve seats. Selection and in-flight reservation happen synchronously, so concurrent requests cannot reserve the same final capacity slot or exceed the trial limit. The existing lifecycle releases capacity once after JSON/SSE completion, failure or cancellation.
 
 Chat responses include `x-gateway-routing` with the selected strategy. Finalization logs and the `onFinalize` callback include a `decision` containing the requested/canonical model, chosen worker, strategy, attempt count, status and timing. Requests rejected before selection have no chosen worker and zero attempts. Public decision history/admin endpoints remain later-phase work.
 
@@ -191,3 +191,9 @@ Before a response starts, retryable transport failures, connect/first-byte timeo
 Backoff uses full jitter with a 50ms exponential base and a 500ms cap. Valid Retry-After seconds or HTTP dates set a minimum wait; values requiring over 500ms cause the gateway to return the upstream failure instead of retrying early. Invalid/past values are ignored. Backoff is abortable, and a retry that cannot fit within the remaining deadline is skipped.
 
 One process-wide budget per gateway dispatch instance limits retries over `resilience.retryBudget.windowMs` (default 10000). It allows `max(minRetries, floor(originalRequests * ratio))` retries in that window, with `ratio: 0.1` and `minRetries: 1` by default. The one-retry minimum supports low-traffic recovery. Set `minRetries: 0` for strict proportional budgeting, or both ratio and minimum to zero to disable retries. Budget is consumed only after reserving an eligible retry worker and immediately before dispatch; concurrent retry attempts share the same allowance. `x-gateway-attempts` and finalized decision records report actual upstream attempts.
+
+## Circuit breakers
+
+Each worker has an independent breaker, fed by the same release outcome that updates in-flight counts. It opens after `resilience.breaker.consecutiveFailures` consecutive failures (default 5) or an error rate of at least `resilience.breaker.errorRate` (default 0.5) over at least `minRequests` (default 20) outcomes within `windowMs` (default 30000). Upstream 4xx and client cancellations do not count as failures; cancellations also release half-open trial seats without recording an outcome.
+
+Open workers receive no traffic for `openMs` (default 10000). Repeated trips double that window up to `maxOpenMs` (default 60000), and a successful recovery resets it. Once the window expires, the breaker becomes half-open and admits at most `halfOpenMax` trials at a time (default 2). Two consecutive trial successes close it; any failure reopens it and ignores outcomes from trials that overlapped the reopen. Probe health stays independent: a breaker never changes worker health, and routing excludes a worker when either health or the breaker refuses it.

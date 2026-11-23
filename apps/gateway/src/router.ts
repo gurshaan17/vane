@@ -3,8 +3,9 @@ import type {
   RoutingStrategy,
   WorkerState,
 } from '@gateway/shared';
+import type { BreakerAdmission } from './breaker.js';
 import { GatewayError } from './errors.js';
-import type { WorkerEntry, WorkerRegistry } from './registry.js';
+import type { WorkerRegistry } from './registry.js';
 
 export type BaselineStrategy =
   | 'round_robin'
@@ -59,13 +60,6 @@ export class PowerOfTwo implements RoutingStrategy {
   }
 }
 
-export interface BreakerAdmission {
-  /** Pure eligibility check. Half-open workers require an explicit trial policy. */
-  canAdmit(entry: WorkerEntry): boolean;
-  /** Synchronous trial reservation, called only for the selected worker. */
-  admit(entry: WorkerEntry): boolean;
-}
-
 export class WorkerRouter {
   private readonly strategies: Record<BaselineStrategy, RoutingStrategy>;
   constructor(
@@ -89,7 +83,6 @@ export class WorkerRouter {
       .filter(
         (entry) =>
           !ctx.triedWorkerIds.has(entry.config.id) &&
-          entry.state.breaker !== 'open' &&
           this.breaker.canAdmit(entry),
       );
   }

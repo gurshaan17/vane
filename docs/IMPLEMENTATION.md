@@ -1,6 +1,6 @@
 # Inference Gateway implementation plan
 
-Status: execution in progress; **Phases 1–9 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
+Status: execution in progress; **Phases 1–10 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
 
 This plan divides the specification into small deliverables that can be reviewed and verified independently. A phase is complete only when its exit checks pass. Phases 1–5 deliver the usable P0 path. Keep later functionality out of earlier phases unless required to make that phase work.
 
@@ -8,7 +8,7 @@ This plan divides the specification into small deliverables that can be reviewed
 
 Present: pnpm workspace, strict TypeScript base configuration, shared chat interfaces, a JSON/SSE gateway proxy, a reproducible mock worker, example configuration and a lockfile.
 
-Phases 1–6 provide compiled workspace builds, schema-derived configuration, a tested HTTP request lifecycle and an Undici adapters and a probed worker registry. Official OpenAI SDK JSON chat and model listing pass on Node 22.19.0, along with compiled startup and graceful shutdown. Phase 4's offline frozen install closes Phase 1's remaining verification gap. Readiness now requires an eligible worker with a configured loaded model. The gateway supports SSE streaming and explicitly rejects `auto` until its owning phase implements it; baseline multi-worker routing is implemented; bounded retries are implemented; authentication and adaptive routing are pending.
+Phases 1–6 provide compiled workspace builds, schema-derived configuration, a tested HTTP request lifecycle, an Undici adapter and a probed worker registry. Official OpenAI SDK JSON chat and model listing pass on Node 22.19.0, along with compiled startup and graceful shutdown. Phase 4's offline frozen install closes Phase 1's remaining verification gap. Readiness now requires an eligible worker with a configured loaded model. The gateway supports SSE streaming and explicitly rejects `auto` until its owning phase implements it; baseline multi-worker routing, bounded retries and per-worker circuit breakers are implemented; bounded dispatch waiting, authentication and adaptive routing are pending.
 
 ## Execution rules
 
@@ -163,6 +163,8 @@ These clarify implementation ambiguities; changes to public behavior should be r
 **Exit:** retryable pre-stream faults recover when capacity exists; no retry occurs after client bytes; exhausted failures map to documented errors.
 
 ## Phase 10 — Circuit breakers
+
+**Status:** complete; see the Phase 10 completion record below.
 
 **Depends on:** 9. **Spec:** section 7.10.
 
@@ -431,3 +433,11 @@ Dispatch retries eligible normalized failures within maxAttempts, always excludi
 Added abortable exponential full-jitter backoff (50ms base, 500ms cap), seconds/date Retry-After handling and deadline checks. Retry-After waits over 500ms skip retry rather than retrying early. A rolling shared retry budget allows max(minRetries, floor(originalRequests \* ratio)) attempts beyond originals per window; the documented default minimum is one retry per 10-second window at low traffic. Reservation and budget consumption happen synchronously before actual retry dispatch.
 
 Verification covers budget/window expiry, jitter bounds, Retry-After parsing/wait bounds, backoff cancellation, retryable status/transport failures, silent JSON/SSE body timeouts, non-retryable HTTP statuses, maxAttempts, total deadlines, stream-start safety, per-attempt worker accounting and cleanup. Full workspace tests, typecheck, lint, formatting, builds and compiled SDK smoke checks pass on Node 26.7.0; Node 22 remains unverified. Breakers and bounded dispatch waiting remain Phases 10 and 11.
+
+### Phase 10 completion
+
+Added a per-worker circuit breaker with an injected clock. It opens after the configured consecutive-failure count or when the rolling failure rate reaches the threshold over the configured minimum sample count and window. Non-failing outcomes reset the consecutive streak; cancellations are excluded entirely. Open windows start at openMs, double on each repeated trip, cap at maxOpenMs and reset after a successful close. Expired-open admission transitions lazily to half_open; admit() synchronously reserves one of halfOpenMax trial seats, and every release (success, failure or cancellation) frees its seat. Two consecutive trial successes close the breaker; any failure reopens it, and outcomes from trials that overlapped a reopen are ignored.
+
+The registry now owns one breaker per worker and records every reserve() release, so retries and finalizers share the same outcome path. The router admits through registry.breakerAdmission and no longer applies a state-only open filter, allowing expired open workers to reach the breaker. Probe health remains independent: breaker transitions only update WorkerState.breaker.
+
+Tests cover fake-clock consecutive and rolling trips, window expiry, 4xx/cancellation exclusion, open backoff doubling and cap, close reset, bounded half-open concurrency, seat release on cancellation, reopen on failure, stale trial outcomes, exclusion of open workers from routing, and recovery after half-open successes. Verification: pnpm test (10 files, 189 tests), pnpm typecheck, pnpm lint and pnpm build pass on Node 24.15.0; Node 22 remains unverified. Two platform fixes were needed: config tests now use fileURLToPath for Windows, and the retry fixture's first-byte timeout was raised from 60 ms to 500 ms because that override also bounded health probes and made the suite flaky under parallel load. The workspace Prettier check still reports CRLF differences across pre-existing Windows files; the new files are formatted. Bounded dispatch waiting remains Phase 11.

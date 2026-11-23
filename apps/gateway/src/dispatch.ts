@@ -12,7 +12,11 @@ import type { ChatBody } from './validation.js';
 export function createWorkerDispatch(config: ResolvedConfig) {
   const defaultStrategy = baselineStrategy(config.routing.strategy);
   const registry = new WorkerRegistry(config);
-  const router = new WorkerRouter(registry);
+  const router = new WorkerRouter(
+    registry,
+    Math.random,
+    registry.breakerAdmission,
+  );
   const budget = new RetryBudget(config.resilience.retryBudget);
   const names = new Map(
     config.models.flatMap((model) =>

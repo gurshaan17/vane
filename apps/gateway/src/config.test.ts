@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { fileURLToPath } from 'node:url';
 import { validateConfig, requestExtensionsSchema } from '@gateway/shared';
 import {
   loadConfig,
@@ -7,12 +8,12 @@ import {
   resolveSecrets,
 } from './config.js';
 
-const localPath = new URL('../../../config/gateway.yaml', import.meta.url)
-  .pathname;
-const deploymentPath = new URL(
-  '../../../config/deployment.example.yaml',
-  import.meta.url,
-).pathname;
+const localPath = fileURLToPath(
+  new URL('../../../config/gateway.yaml', import.meta.url),
+);
+const deploymentPath = fileURLToPath(
+  new URL('../../../config/deployment.example.yaml', import.meta.url),
+);
 const local = () => readConfigFile(localPath).then(validateConfig);
 
 describe('configuration', () => {

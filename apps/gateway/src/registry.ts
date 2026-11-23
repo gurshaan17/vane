@@ -1,6 +1,7 @@
 import type { WorkerState } from '@gateway/shared';
 import type { ResolvedConfig } from './config.js';
 import { MockWorkerAdapter, type WorkerAdapter } from './adapter.js';
+import { CircuitBreaker, type BreakerAdmission } from './breaker.js';
 
 export interface WorkerEntry {
   readonly config: ResolvedConfig['workers'][number];
@@ -29,6 +30,7 @@ export interface WorkerOutcome {
 export class WorkerRegistry {
   readonly entries = new Map<string, WorkerEntry>();
   private readonly probes = new Map<string, ProbeState>();
+  private readonly breakers = new Map<string, CircuitBreaker>();
   private stopped = false;
   private started = false;
   private closing?: Promise<void>;
@@ -43,9 +45,10 @@ export class WorkerRegistry {
       return new MockWorkerAdapter(worker, config.resilience);
     },
     private readonly random = Math.random,
+    clock: () => number = Date.now,
   ) {
     for (const worker of config.workers) {
-      this.entries.set(worker.id, {
+      const entry: WorkerEntry = {
         config: structuredClone(worker),
         adapter: factory(worker),
         state: {
@@ -60,7 +63,14 @@ export class WorkerRegistry {
           loadedModels: new Set(),
           lastProbeAt: 0,
         },
-      });
+      };
+      this.entries.set(worker.id, entry);
+      this.breakers.set(
+        worker.id,
+        new CircuitBreaker(config.resilience.breaker, clock, (state) => {
+          entry.state.breaker = state;
+        }),
+      );
       this.probes.set(worker.id, {
         failures: 0,
         successes: 0,
@@ -70,6 +80,13 @@ export class WorkerRegistry {
         outcomes: [],
       });
     }
+  }
+
+  get breakerAdmission(): BreakerAdmission {
+    return {
+      canAdmit: (entry) => this.breakers.get(entry.config.id)!.canAdmit(),
+      admit: (entry) => this.breakers.get(entry.config.id)!.admit(),
+    };
   }
 
   async start() {
@@ -203,12 +220,14 @@ export class WorkerRegistry {
   reserve(entry: WorkerEntry) {
     const state = entry.state;
     const probe = this.probes.get(entry.config.id)!;
+    const breaker = this.breakers.get(entry.config.id)!;
     state.inFlight++;
     let released = false;
     return (outcome: WorkerOutcome) => {
       if (released) return;
       released = true;
       state.inFlight--;
+      breaker.record(outcome);
       if (outcome.cancelled) return;
       probe.outcomes.push({ at: Date.now(), failed: outcome.failed === true });
       this.refresh(entry, probe);
