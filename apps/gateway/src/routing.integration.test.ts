@@ -12,6 +12,7 @@ it('routes real requests, records decisions and enforces atomic capacity across 
   const config = await loadConfig('config/gateway.yaml', {});
   config.logging.level = 'silent';
   config.routing.strategy = 'round_robin';
+  config.routing.queueTimeoutMs = 50;
   config.models[0].aliases.push('alias');
   const template = config.workers[0];
   config.workers = [];

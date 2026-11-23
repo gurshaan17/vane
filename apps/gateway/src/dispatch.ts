@@ -1,9 +1,14 @@
-import type { GatewayRequest } from '@gateway/shared';
+import type { GatewayRequest, RouteContext } from '@gateway/shared';
 import type { ResolvedConfig } from './config.js';
 import { GatewayError } from './errors.js';
 import { UpstreamError } from './adapter.js';
 import { WorkerRegistry } from './registry.js';
-import { WorkerRouter, baselineStrategy } from './router.js';
+import {
+  WorkerRouter,
+  baselineStrategy,
+  type BaselineStrategy,
+} from './router.js';
+import { DispatchQueue, QueueTimeoutError } from './queue.js';
 import { RetryBudget, backoff, waitForRetry } from './retry.js';
 import type { ChatDispatch } from './app.js';
 import type { ChatBody } from './validation.js';
@@ -17,6 +22,14 @@ export function createWorkerDispatch(config: ResolvedConfig) {
     Math.random,
     registry.breakerAdmission,
   );
+  const queue = new DispatchQueue(
+    config.routing.maxQueue,
+    config.routing.queueTimeoutMs,
+  );
+  const unsubscribe = registry.subscribe((models, stopped) => {
+    if (stopped) queue.stop();
+    else for (const model of models) queue.notify(model);
+  });
   const budget = new RetryBudget(config.resilience.retryBudget);
   const names = new Map(
     config.models.flatMap((model) =>
@@ -41,6 +54,58 @@ export function createWorkerDispatch(config: ResolvedConfig) {
     return model;
   }
 
+  function overloaded(ctx: RouteContext) {
+    const saturated = router
+      .candidates(ctx)
+      .some((entry) => entry.state.inFlight >= entry.config.maxConcurrency);
+    return saturated
+      ? new GatewayError(
+          503,
+          'gateway_overloaded',
+          'All eligible workers are at capacity',
+          'server_error',
+        )
+      : new GatewayError(
+          503,
+          'no_healthy_worker',
+          'No eligible worker can accept this request',
+          'server_error',
+        );
+  }
+
+  /** One bounded queue wait per attempt; capacity is reserved again after waking. */
+  async function acquire(ctx: RouteContext, strategy: BaselineStrategy) {
+    try {
+      return router.select(ctx, strategy);
+    } catch (error) {
+      if (
+        !(error instanceof GatewayError) ||
+        error.code !== 'gateway_overloaded' ||
+        Date.now() >= ctx.request.deadlineAt
+      )
+        throw error;
+      const ticket = queue.enqueue(
+        ctx.model,
+        ctx.request.signal,
+        ctx.request.deadlineAt,
+      );
+      try {
+        await ticket.wait();
+      } catch (waitError) {
+        if (ctx.request.signal.aborted) throw ctx.request.signal.reason;
+        if (waitError instanceof QueueTimeoutError) {
+          if (Date.now() >= ctx.request.deadlineAt)
+            throw new UpstreamError('timeout', false);
+          throw overloaded(ctx);
+        }
+        throw waitError;
+      } finally {
+        ticket.close();
+      }
+      return router.select(ctx, strategy);
+    }
+  }
+
   const chat: ChatDispatch = async (
     request: GatewayRequest,
     extensions,
@@ -58,11 +123,12 @@ export function createWorkerDispatch(config: ResolvedConfig) {
         throw new UpstreamError('timeout', false);
       let selection;
       try {
-        selection = router.select(
+        selection = await acquire(
           { request, model, triedWorkerIds, attempt },
           strategy,
         );
       } catch (error) {
+        if (request.signal.aborted) throw request.signal.reason;
         throw lastError ?? error;
       }
       const { entry, release } = selection;
@@ -131,13 +197,14 @@ export function createWorkerDispatch(config: ResolvedConfig) {
         )
           throw error;
         lastError = error;
-        const available = router
-          .candidates({ request, model, triedWorkerIds, attempt: attempt + 1 })
-          .some(
-            (candidate) =>
-              candidate.state.inFlight < candidate.config.maxConcurrency,
-          );
-        if (!available) throw error;
+        const nextCtx = {
+          request,
+          model,
+          triedWorkerIds,
+          attempt: attempt + 1,
+        };
+        // Backoff never reserves a worker slot; a saturated candidate waits for capacity in acquire.
+        if (!router.candidates(nextCtx).length) throw error;
         const delay = backoff(attempt, Math.random, error.retryAfterMs);
         if (Date.now() + delay >= request.deadlineAt) throw error;
         await waitForRetry(delay, request.signal);
@@ -174,5 +241,14 @@ export function createWorkerDispatch(config: ResolvedConfig) {
     };
   }
 
-  return { chat, listModels, registry, close: () => registry.close() };
+  return {
+    chat,
+    listModels,
+    registry,
+    close: () => {
+      unsubscribe();
+      queue.stop();
+      return registry.close();
+    },
+  };
 }

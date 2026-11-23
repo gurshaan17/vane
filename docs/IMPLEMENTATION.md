@@ -1,6 +1,6 @@
 # Inference Gateway implementation plan
 
-Status: execution in progress; **Phases 1–10 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
+Status: execution in progress; **Phases 1–11 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
 
 This plan divides the specification into small deliverables that can be reviewed and verified independently. A phase is complete only when its exit checks pass. Phases 1–5 deliver the usable P0 path. Keep later functionality out of earlier phases unless required to make that phase work.
 
@@ -8,7 +8,7 @@ This plan divides the specification into small deliverables that can be reviewed
 
 Present: pnpm workspace, strict TypeScript base configuration, shared chat interfaces, a JSON/SSE gateway proxy, a reproducible mock worker, example configuration and a lockfile.
 
-Phases 1–6 provide compiled workspace builds, schema-derived configuration, a tested HTTP request lifecycle, an Undici adapter and a probed worker registry. Official OpenAI SDK JSON chat and model listing pass on Node 22.19.0, along with compiled startup and graceful shutdown. Phase 4's offline frozen install closes Phase 1's remaining verification gap. Readiness now requires an eligible worker with a configured loaded model. The gateway supports SSE streaming and explicitly rejects `auto` until its owning phase implements it; baseline multi-worker routing, bounded retries and per-worker circuit breakers are implemented; bounded dispatch waiting, authentication and adaptive routing are pending.
+Phases 1–6 provide compiled workspace builds, schema-derived configuration, a tested HTTP request lifecycle, an Undici adapter and a probed worker registry. Official OpenAI SDK JSON chat and model listing pass on Node 22.19.0, along with compiled startup and graceful shutdown. Phase 4's offline frozen install closes Phase 1's remaining verification gap. Readiness now requires an eligible worker with a configured loaded model. The gateway supports SSE streaming and explicitly rejects `auto` until its owning phase implements it; baseline multi-worker routing, bounded retries, per-worker circuit breakers and a bounded dispatch queue are implemented; authentication and adaptive routing are pending.
 
 ## Execution rules
 
@@ -176,6 +176,8 @@ These clarify implementation ambiguities; changes to public behavior should be r
 **Exit:** fake-clock transition checks pass; trial concurrency is bounded; open workers receive no ordinary traffic.
 
 ## Phase 11 — Bounded dispatch queue
+
+**Status:** complete; see the Phase 11 completion record below.
 
 **Depends on:** 8–10. **Spec:** section 7.9.
 
@@ -441,3 +443,11 @@ Added a per-worker circuit breaker with an injected clock. It opens after the co
 The registry now owns one breaker per worker and records every reserve() release, so retries and finalizers share the same outcome path. The router admits through registry.breakerAdmission and no longer applies a state-only open filter, allowing expired open workers to reach the breaker. Probe health remains independent: breaker transitions only update WorkerState.breaker.
 
 Tests cover fake-clock consecutive and rolling trips, window expiry, 4xx/cancellation exclusion, open backoff doubling and cap, close reset, bounded half-open concurrency, seat release on cancellation, reopen on failure, stale trial outcomes, exclusion of open workers from routing, and recovery after half-open successes. Verification: pnpm test (10 files, 189 tests), pnpm typecheck, pnpm lint and pnpm build pass on Node 24.15.0; Node 22 remains unverified. Two platform fixes were needed: config tests now use fileURLToPath for Windows, and the retry fixture's first-byte timeout was raised from 60 ms to 500 ms because that override also bounded health probes and made the suite flaky under parallel load. The workspace Prettier check still reports CRLF differences across pre-existing Windows files; the new files are formatted. Bounded dispatch waiting remains Phase 11.
+
+### Phase 11 completion
+
+Added a per-model bounded FIFO queue in `queue.ts`. Each model channel holds waiting tickets and a bounded count of capacity signals. A notification wakes only the head, and each wake consumes one signal, so freed capacity cannot be claimed out of arrival order; an empty channel is removed immediately. Enqueue rejects with 503 `gateway_overloaded` when the queue is full (including `maxQueue: 0`) and with 503 `no_healthy_worker` once shutdown begins. Each ticket has one unref'd timer bounded by `min(now + routing.queueTimeoutMs, request deadline)` and one abort listener removed on wake, timeout, abort or close. Shutdown rejects every remaining waiter and clears the channels.
+
+The registry now publishes capacity and availability changes through `subscribe()`: after a reservation release decrements in-flight, after each probe completes (health and loaded-model changes), and on drain/stop. Dispatch wires these to per-model notifications, or to queue shutdown when the registry stops, and unsubscribes on close. Selection still reserves capacity synchronously. When selection reports 503 `gateway_overloaded` with time and attempts remaining, the request waits once per attempt and then re-runs selection, so capacity is reserved atomically after waking; it is never dispatched beyond `maxConcurrency`. Queue timeout maps to 504 `upstream_timeout` when the request deadline is the binding limit, otherwise to 503 `gateway_overloaded` while workers remain saturated or 503 `no_healthy_worker` if capacity disappeared. Absent healthy candidates fail immediately without queueing. Retries re-enter the same queue path after backoff instead of discarding a request when every candidate is momentarily full.
+
+Tests prove FIFO order with head-only wakes, capacity-signal consumption, queue and deadline timeouts, prompt removal of aborted waiters, full/disabled queue rejection, shutdown rejection, non-buffered notifications, subscriber delivery, and HTTP dispatch that queues saturated requests in order without exceeding `maxConcurrency`. Integration tests also cover overload timeouts, capacity disappearing during the wait, client abort without capacity consumption, shutdown, and deadline-bounded waits. Verification: pnpm test (12 files, 205 tests), pnpm typecheck, pnpm lint and pnpm build pass on Node 24.15.0; Node 22 remains unverified. The existing routing integration test now sets a short queue timeout. The workspace Prettier check still reports CRLF differences across pre-existing Windows files; the new files are formatted.

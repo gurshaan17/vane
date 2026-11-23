@@ -31,6 +31,9 @@ export class WorkerRegistry {
   readonly entries = new Map<string, WorkerEntry>();
   private readonly probes = new Map<string, ProbeState>();
   private readonly breakers = new Map<string, CircuitBreaker>();
+  private readonly listeners = new Set<
+    (models: string[], stopped: boolean) => void
+  >();
   private stopped = false;
   private started = false;
   private closing?: Promise<void>;
@@ -87,6 +90,18 @@ export class WorkerRegistry {
       canAdmit: (entry) => this.breakers.get(entry.config.id)!.canAdmit(),
       admit: (entry) => this.breakers.get(entry.config.id)!.admit(),
     };
+  }
+
+  subscribe(listener: (models: string[], stopped: boolean) => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private changed(entry: WorkerEntry) {
+    const models = Object.keys(entry.config.models);
+    for (const listener of this.listeners) listener(models, this.stopped);
   }
 
   async start() {
@@ -214,6 +229,7 @@ export class WorkerRegistry {
       controller.abort();
       probe.controller = undefined;
       entry.state.lastProbeAt = Date.now();
+      this.changed(entry);
     }
   }
 
@@ -228,6 +244,7 @@ export class WorkerRegistry {
       released = true;
       state.inFlight--;
       breaker.record(outcome);
+      this.changed(entry);
       if (outcome.cancelled) return;
       probe.outcomes.push({ at: Date.now(), failed: outcome.failed === true });
       this.refresh(entry, probe);
@@ -254,6 +271,7 @@ export class WorkerRegistry {
     entry.state.health = 'draining';
     clearTimeout(probe.timer);
     probe.controller?.abort();
+    this.changed(entry);
   }
 
   stop() {

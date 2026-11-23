@@ -235,3 +235,24 @@ it('expires error samples after sixty seconds even below the fifty-sample bound'
   registry.eligible();
   expect(entry.state.recentErrorRate).toBe(0);
 });
+
+it('publishes capacity, health and shutdown changes to subscribers', async () => {
+  const { registry, entry } = await fixture();
+  const seen: Array<[string[], boolean]> = [];
+  const unsubscribe = registry.subscribe((models, stopped) =>
+    seen.push([models, stopped]),
+  );
+  await registry.start();
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.at(-1)).toEqual([['mock-model'], false]);
+  seen.length = 0;
+  registry.reserve(entry)({ latencyMs: 1 });
+  expect(seen.at(-1)).toEqual([['mock-model'], false]);
+  seen.length = 0;
+  registry.stop();
+  expect(seen.at(-1)).toEqual([['mock-model'], true]);
+  unsubscribe();
+  seen.length = 0;
+  await registry.probe(entry.config.id);
+  expect(seen).toEqual([]);
+});

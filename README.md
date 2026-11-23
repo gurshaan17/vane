@@ -2,7 +2,7 @@
 
 Single-instance OpenAI-compatible inference gateway in TypeScript. The design is in [docs/SPEC.md](docs/SPEC.md); the delivery checklist is in [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
 
-The repository provides an OpenAI-compatible gateway with pooled mock workers, official-SDK-verified JSON/SSE chat and model listing, baseline routing, bounded retries and per-worker circuit breakers. Authentication, caching, the admin plane and adaptive routing remain later phases; use it locally until those protections land.
+The repository provides an OpenAI-compatible gateway with pooled mock workers, official-SDK-verified JSON/SSE chat and model listing, baseline routing, bounded retries, per-worker circuit breakers and a bounded per-model dispatch queue. Authentication, caching, the admin plane and adaptive routing remain later phases; use it locally until those protections land.
 
 ## Requirements and installation
 
@@ -180,7 +180,7 @@ Chat responses include `x-gateway-routing` with the selected strategy. Finalizat
 
 For local benchmark development, `x-gateway-routing` or the existing `gateway.routing` body extension can override the strategy (header takes precedence). The gateway remains unauthenticated; bench-role enforcement arrives with Phase 14 authentication. Explicit `adaptive` selection returns 400 until Phase 18, including startup validation when configured as the default. The deployment example describes the eventual full feature set.
 
-When all otherwise eligible workers are saturated, requests receive 503 `gateway_overloaded`; when no eligible worker remains, they receive 503 `no_healthy_worker`. Bounded waiting is Phase 11 work. Retry dispatch supplies tried-worker sets so each attempt selects a different worker.
+When all otherwise eligible workers for a model are saturated, the request waits in that model's bounded FIFO queue (`routing.maxQueue`, default 200) for at most `routing.queueTimeoutMs` (default 2000) or the remaining request deadline, whichever is shorter. Only the head waiter is woken per capacity or availability change, and waking re-runs selection so capacity is reserved atomically; requests are never dispatched beyond `maxConcurrency`. A full queue or an expired wait returns 503 `gateway_overloaded`; if workers become unavailable while waiting, the timeout returns 503 `no_healthy_worker`. When no eligible worker exists at selection time, the request fails immediately with 503 `no_healthy_worker` without queueing. Client aborts and shutdown remove waiters immediately, including their timers and listeners. Queue time counts against the total request deadline, and retry dispatch supplies tried-worker sets so each attempt selects a different worker.
 
 ## Timeouts and retries
 
