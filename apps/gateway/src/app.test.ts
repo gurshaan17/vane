@@ -140,9 +140,20 @@ describe('HTTP validation and normalization', () => {
       model: 'mock-model',
       stream: false,
       priority: 'balanced',
+      analysis: {
+        task: 'chat',
+        requiredCapabilities: ['chat', 'vision'],
+        estimatedPromptTokens: 5,
+        confidence: 0.1,
+        source: 'default',
+      },
     });
     expect(finalized).toHaveLength(1);
     expect(finalized[0].outcome).toBe('completed');
+    expect(finalized[0].decision).toMatchObject({
+      task: 'chat',
+      taskSource: 'default',
+    });
   });
 
   it.each([
@@ -297,6 +308,13 @@ describe('HTTP validation and normalization', () => {
     expect(dispatch.mock.calls[0][0]).toMatchObject({
       priority: 'high_quality',
       taskHint: 'code',
+      analysis: {
+        task: 'code',
+        requiredCapabilities: ['chat'],
+        estimatedPromptTokens: 2,
+        confidence: 1,
+        source: 'hint',
+      },
     });
   });
 
@@ -312,6 +330,11 @@ describe('HTTP validation and normalization', () => {
     expect(dispatch.mock.calls[0][0]).toMatchObject({
       priority: 'low_latency',
       taskHint: 'reasoning',
+    });
+    expect(dispatch.mock.calls[0][0].analysis).toMatchObject({
+      task: 'reasoning',
+      requiredCapabilities: ['chat'],
+      source: 'hint',
     });
     expect(dispatch.mock.calls[0][1]).toEqual({
       task: 'reasoning',

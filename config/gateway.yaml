@@ -4,7 +4,7 @@ server:
   adminPort: 8082
 models:
   - id: mock-model
-    capabilities: [chat]
+    capabilities: [chat, streaming]
     contextWindow: 8192
     qualitySource: placeholder
     quality: { chat: 0.5 }

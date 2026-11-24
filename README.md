@@ -2,7 +2,7 @@
 
 Single-instance OpenAI-compatible inference gateway in TypeScript. The design is in [docs/SPEC.md](docs/SPEC.md); the delivery checklist is in [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
 
-The repository provides an OpenAI-compatible gateway with pooled mock workers, official-SDK-verified JSON/SSE chat and model listing, baseline routing, bounded retries, per-worker circuit breakers and a bounded per-model dispatch queue. Authentication, caching, the admin plane and adaptive routing remain later phases; use it locally until those protections land.
+The repository provides an OpenAI-compatible gateway with pooled mock workers, official-SDK-verified JSON/SSE chat and model listing, task analysis with explicit-model capability checks, baseline routing, bounded retries, per-worker circuit breakers and a bounded per-model dispatch queue. Authentication, caching, the admin plane and adaptive routing remain later phases; use it locally until those protections land.
 
 ## Requirements and installation
 
@@ -82,7 +82,7 @@ Chat requests require a nonempty model, a nonempty messages array and an optiona
 | `maxHeaders`       | 100     | 431 `invalid_request`   |
 | `defaultTimeoutMs` | 120000  | 504 `upstream_timeout`  |
 
-Optional extensions use `gateway: { priority, task, cache, timeoutMs, routing }` in the body, or the `x-gateway-*` headers defined in [SPEC.md](docs/SPEC.md#62-gateway-extensions). Each header overrides its corresponding body field. Invalid effective extension values return 400. Priority and task enter the request context; cache bypass and routing overrides are validated for later phases and do not enable caching or routing today. Bench role enforcement arrives with authentication in Phase 14.
+Optional extensions use `gateway: { priority, task, cache, timeoutMs, routing }` in the body, or the `x-gateway-*` headers defined in [SPEC.md](docs/SPEC.md#62-gateway-extensions). Each header overrides its corresponding body field. Invalid effective extension values return 400. Priority, task and routing enter the request context; task hints feed the analyzer below, and routing overrides select a baseline strategy. Cache bypass is validated for the later caching phase. Bench role enforcement arrives with authentication in Phase 14.
 
 The deadline starts before body parsing. A timeout extension can shorten it but cannot extend it; timeout headers also cover stalled uploads. The same abort signal reaches upstream I/O and response reads. Disconnects abort outstanding work. One finalizer clears the deadline timer and disconnect/finish listeners, logs the terminal outcome and calls the optional completion observer once.
 
@@ -181,6 +181,12 @@ Chat responses include `x-gateway-routing` with the selected strategy. Finalizat
 For local benchmark development, `x-gateway-routing` or the existing `gateway.routing` body extension can override the strategy (header takes precedence). The gateway remains unauthenticated; bench-role enforcement arrives with Phase 14 authentication. Explicit `adaptive` selection returns 400 until Phase 18, including startup validation when configured as the default. The deployment example describes the eventual full feature set.
 
 When all otherwise eligible workers for a model are saturated, the request waits in that model's bounded FIFO queue (`routing.maxQueue`, default 200) for at most `routing.queueTimeoutMs` (default 2000) or the remaining request deadline, whichever is shorter. Only the head waiter is woken per capacity or availability change, and waking re-runs selection so capacity is reserved atomically; requests are never dispatched beyond `maxConcurrency`. A full queue or an expired wait returns 503 `gateway_overloaded`; if workers become unavailable while waiting, the timeout returns 503 `no_healthy_worker`. When no eligible worker exists at selection time, the request fails immediately with 503 `no_healthy_worker` without queueing. Client aborts and shutdown remove waiters immediately, including their timers and listeners. Queue time counts against the total request deadline, and retry dispatch supplies tried-worker sets so each attempt selects a different worker.
+
+## Task analysis and model compatibility
+
+Every chat request is analyzed once before dispatch. An explicit `x-gateway-task` or `gateway.task` hint sets the task; otherwise bounded text rules classify code, reasoning, summarization (long input with summarize/TL;DR) and extraction prompts, with ambiguous prompts defaulting to `chat`. Required capabilities always come from the endpoint and payload independently: image content requires `vision`, non-empty `tools` requires the tools capability, JSON `response_format` requires `json_mode`, and `stream: true` requires `streaming`. A hint can never remove those requirements. The analyzer estimates prompt tokens at four characters per token and never fails a request. Finalized decision records include the resulting task and whether it came from a hint, rule or default. Task is a ranking input only; automatic selection remains a later phase.
+
+Explicit models, including aliases, resolve to their canonical record and are used exactly as requested. Unknown names return 404 `model_not_found`. Once `auth.keys` are configured, a key whose `allowedModels` excludes the model receives 403 `model_not_permitted` before capability details are revealed. Missing capabilities, or a context window that is not strictly larger than estimated prompt tokens plus the output budget, return 422 `no_compatible_model`. There is no substitution or reranking. A compatible model with no healthy, loaded worker still returns 503 `no_healthy_worker`, so incompatibility and temporary unavailability stay distinct. `model: auto` returns 400 until automatic selection lands.
 
 ## Timeouts and retries
 

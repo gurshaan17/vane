@@ -15,6 +15,7 @@ import {
 } from './lifecycle.js';
 import { normalizeExtensions, validateChatBody } from './validation.js';
 import { createWorkerDispatch } from './dispatch.js';
+import { analyzeRequest } from './analyzer.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -145,24 +146,32 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     const lifecycle = request.lifecycle!;
     lifecycle.shortenDeadline(extensions.timeoutMs);
     lifecycle.signal.throwIfAborted();
+    const stream = body.stream ?? false;
+    const analysis = analyzeRequest({
+      body,
+      endpoint: 'chat',
+      stream,
+      hint: extensions.task,
+    });
     const gatewayRequest: GatewayRequest = {
       id: request.id,
       keyId: 'anonymous', // Authentication supplies key identity in Phase 14.
       endpoint: 'chat',
       body,
       model: body.model,
-      stream: body.stream ?? false,
+      stream,
       priority: extensions.priority ?? config.selector.defaultPriority,
       taskHint: extensions.task,
       signal: lifecycle.signal,
       deadlineAt: lifecycle.deadlineAt,
+      analysis,
     };
     lifecycle.decision = {
       requestId: request.id,
       at: lifecycle.startedAt,
       keyId: gatewayRequest.keyId,
-      task: gatewayRequest.taskHint ?? 'unknown',
-      taskSource: gatewayRequest.taskHint ? 'hint' : 'default',
+      task: analysis.task,
+      taskSource: analysis.source,
       priority: gatewayRequest.priority,
       modelRequested: body.model,
       modelSelected: body.model,

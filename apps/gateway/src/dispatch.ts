@@ -9,6 +9,8 @@ import {
   type BaselineStrategy,
 } from './router.js';
 import { DispatchQueue, QueueTimeoutError } from './queue.js';
+import { analyzeRequest, maxOutputTokens } from './analyzer.js';
+import { ModelRegistry } from './models.js';
 import { RetryBudget, backoff, waitForRetry } from './retry.js';
 import type { ChatDispatch } from './app.js';
 import type { ChatBody } from './validation.js';
@@ -31,27 +33,29 @@ export function createWorkerDispatch(config: ResolvedConfig) {
     else for (const model of models) queue.notify(model);
   });
   const budget = new RetryBudget(config.resilience.retryBudget);
-  const names = new Map(
-    config.models.flatMap((model) =>
-      [model.id, ...model.aliases].map((name) => [name, model.id]),
-    ),
-  );
+  const models = new ModelRegistry(config.models, config.auth.keys);
 
-  function resolveModel(requested: string) {
-    if (requested === 'auto')
+  function resolveModel(request: GatewayRequest) {
+    if (request.model === 'auto')
       throw new GatewayError(
         400,
         'invalid_request',
         'Automatic model selection is not implemented; choose an explicit model',
       );
-    const model = names.get(requested);
-    if (!model)
-      throw new GatewayError(
-        404,
-        'model_not_found',
-        'Unknown model ID or alias',
-      );
-    return model;
+    const analysis =
+      request.analysis ??
+      analyzeRequest({
+        body: request.body,
+        endpoint: request.endpoint,
+        stream: request.stream,
+        hint: request.taskHint,
+      });
+    return models.resolveExplicit(
+      request.model,
+      request.keyId,
+      analysis,
+      maxOutputTokens(request.body),
+    );
   }
 
   function overloaded(ctx: RouteContext) {
@@ -112,7 +116,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
     traceparent,
     onDispatch,
   ) => {
-    const model = resolveModel(request.model);
+    const model = resolveModel(request).id;
     const strategy = baselineStrategy(extensions.routing ?? defaultStrategy);
     budget.recordRequest();
     const triedWorkerIds = new Set<string>();

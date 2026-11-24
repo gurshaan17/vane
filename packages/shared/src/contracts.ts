@@ -69,6 +69,14 @@ export interface GatewayRequest {
   taskHint?: Task;
   signal: AbortSignal;
   deadlineAt: number;
+  analysis?: TaskAnalysis;
+}
+export interface TaskAnalysis {
+  task: Task;
+  requiredCapabilities: Capability[];
+  estimatedPromptTokens: number;
+  confidence: number;
+  source: 'hint' | 'rule' | 'classifier' | 'default';
 }
 export interface RouteContext {
   request: GatewayRequest;

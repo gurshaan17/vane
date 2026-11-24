@@ -23,7 +23,7 @@ const settings = (baseUrl: string) =>
         {
           id: 'public-model',
           aliases: ['friendly'],
-          capabilities: ['chat'],
+          capabilities: ['chat', 'json_mode'],
           contextWindow: 8192,
           qualitySource: 'placeholder',
           quality: {},
