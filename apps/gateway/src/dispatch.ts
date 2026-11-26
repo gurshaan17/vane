@@ -11,9 +11,30 @@ import {
 import { DispatchQueue, QueueTimeoutError } from './queue.js';
 import { analyzeRequest, maxOutputTokens } from './analyzer.js';
 import { ModelRegistry } from './models.js';
+import { ModelSelector } from './selector.js';
 import { RetryBudget, backoff, waitForRetry } from './retry.js';
 import type { ChatDispatch } from './app.js';
 import type { ChatBody } from './validation.js';
+import type { FinalizedRequest } from './lifecycle.js';
+
+function generationSample(result: FinalizedRequest, startedAt: number) {
+  const tokens = result.usage?.completion_tokens;
+  if (
+    result.outcome !== 'completed' ||
+    !result.generation ||
+    typeof tokens !== 'number' ||
+    !Number.isSafeInteger(tokens) ||
+    tokens < 2
+  )
+    return;
+  const { firstTokenAt, finishedAt } = result.generation;
+  const elapsed = finishedAt - firstTokenAt;
+  if (elapsed > 0 && firstTokenAt >= startedAt)
+    return {
+      ttftMs: firstTokenAt - startedAt,
+      tokensPerSec: ((tokens - 1) / elapsed) * 1_000,
+    };
+}
 
 /** Baseline routing reserves capacity before upstream dispatch. */
 export function createWorkerDispatch(config: ResolvedConfig) {
@@ -34,29 +55,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
   });
   const budget = new RetryBudget(config.resilience.retryBudget);
   const models = new ModelRegistry(config.models, config.auth.keys);
-
-  function resolveModel(request: GatewayRequest) {
-    if (request.model === 'auto')
-      throw new GatewayError(
-        400,
-        'invalid_request',
-        'Automatic model selection is not implemented; choose an explicit model',
-      );
-    const analysis =
-      request.analysis ??
-      analyzeRequest({
-        body: request.body,
-        endpoint: request.endpoint,
-        stream: request.stream,
-        hint: request.taskHint,
-      });
-    return models.resolveExplicit(
-      request.model,
-      request.keyId,
-      analysis,
-      maxOutputTokens(request.body),
-    );
-  }
+  const selector = new ModelSelector(models, config.selector);
 
   function overloaded(ctx: RouteContext) {
     const saturated = router
@@ -115,11 +114,76 @@ export function createWorkerDispatch(config: ResolvedConfig) {
     extensions,
     traceparent,
     onDispatch,
+    onRanking,
   ) => {
-    const model = resolveModel(request).id;
+    const analysis =
+      request.analysis ??
+      analyzeRequest({
+        body: request.body,
+        endpoint: request.endpoint,
+        stream: request.stream,
+        hint: request.taskHint,
+      });
+    const outputLimit = maxOutputTokens(request.body);
+    const triedWorkerIds = new Set<string>();
+    let ranking: string[];
+    if (request.model === 'auto') {
+      const selection = selector.rank(
+        request.keyId,
+        request.priority,
+        analysis,
+        outputLimit,
+        (model) => {
+          const eligible = router.candidates({
+            request,
+            model,
+            triedWorkerIds,
+            attempt: 1,
+          });
+          if (eligible.length)
+            return { live: registry.modelPerformance(model, eligible) };
+        },
+      );
+      onRanking?.(selection);
+      ranking = selection.modelRanking.map(({ model }) => model);
+    } else {
+      ranking = [
+        models.resolveExplicit(
+          request.model,
+          request.keyId,
+          analysis,
+          outputLimit,
+        ).id,
+      ];
+    }
     const strategy = baselineStrategy(extensions.routing ?? defaultStrategy);
     budget.recordRequest();
-    const triedWorkerIds = new Set<string>();
+    let rank = 0;
+    const context = (model: string, attempt: number): RouteContext => ({
+      request,
+      model,
+      triedWorkerIds,
+      attempt,
+    });
+    async function acquireRanked(attempt: number) {
+      for (;;) {
+        const model = ranking[rank];
+        try {
+          return {
+            ...(await acquire(context(model, attempt), strategy)),
+            model,
+          };
+        } catch (error) {
+          if (
+            !(error instanceof GatewayError) ||
+            error.code !== 'no_healthy_worker' ||
+            rank + 1 >= ranking.length
+          )
+            throw error;
+          rank++;
+        }
+      }
+    }
     let lastError: unknown;
     for (let attempt = 1; attempt <= config.resilience.maxAttempts; attempt++) {
       request.signal.throwIfAborted();
@@ -127,15 +191,12 @@ export function createWorkerDispatch(config: ResolvedConfig) {
         throw new UpstreamError('timeout', false);
       let selection;
       try {
-        selection = await acquire(
-          { request, model, triedWorkerIds, attempt },
-          strategy,
-        );
+        selection = await acquireRanked(attempt);
       } catch (error) {
         if (request.signal.aborted) throw request.signal.reason;
         throw lastError ?? error;
       }
-      const { entry, release } = selection;
+      const { entry, release, model } = selection;
       if (attempt > 1 && !budget.take()) {
         release({ cancelled: true, latencyMs: 0 });
         throw lastError;
@@ -154,12 +215,14 @@ export function createWorkerDispatch(config: ResolvedConfig) {
               result.statusCode >= 500,
             latencyMs: Date.now() - startedAt,
             ttftMs: result.ttftMs,
+            generation: generationSample(result, startedAt),
           }),
         {
           strategy,
           workerId: worker.id,
           modelSelected: model,
           attempts: attempt,
+          modelFallback: rank > 0,
         },
       );
       let response;
@@ -201,14 +264,16 @@ export function createWorkerDispatch(config: ResolvedConfig) {
         )
           throw error;
         lastError = error;
-        const nextCtx = {
-          request,
-          model,
-          triedWorkerIds,
-          attempt: attempt + 1,
-        };
         // Backoff never reserves a worker slot; a saturated candidate waits for capacity in acquire.
-        if (!router.candidates(nextCtx).length) throw error;
+        if (
+          !ranking
+            .slice(rank)
+            .some(
+              (candidate) =>
+                router.candidates(context(candidate, attempt + 1)).length,
+            )
+        )
+          throw error;
         const delay = backoff(attempt, Math.random, error.retryAfterMs);
         if (Date.now() + delay >= request.deadlineAt) throw error;
         await waitForRetry(delay, request.signal);
@@ -223,7 +288,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
           'x-gateway-worker': worker.id,
           'x-gateway-routing': strategy,
           'x-gateway-attempts': String(attempt),
-          'x-gateway-fallback': 'false',
+          'x-gateway-fallback': String(rank > 0),
         },
       };
     }
@@ -234,14 +299,17 @@ export function createWorkerDispatch(config: ResolvedConfig) {
     signal.throwIfAborted();
     return {
       object: 'list',
-      data: config.models
-        .filter((model) => registry.eligible(model.id).length > 0)
-        .map((model) => ({
-          id: model.id,
-          object: 'model',
-          created: 0,
-          owned_by: 'gateway',
-        })),
+      data: [
+        ...config.models
+          .filter((model) => registry.eligible(model.id).length > 0)
+          .map((model) => model.id),
+        'auto',
+      ].map((id) => ({
+        id,
+        object: 'model',
+        created: 0,
+        owned_by: 'gateway',
+      })),
     };
   }
 

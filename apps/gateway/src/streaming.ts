@@ -14,6 +14,7 @@ export class SSEInspector {
   done = false;
   usage?: Record<string, unknown>;
   dataSeen = false;
+  tokenSeen = false;
 
   push(chunk: Buffer) {
     this.pending += this.decoder.write(chunk);
@@ -31,15 +32,32 @@ export class SSEInspector {
       if (!data) continue;
       this.dataSeen = true;
       if (data.trim() === '[DONE]') this.done = true;
-      else if (data.includes('"usage"')) {
+      else if (!this.tokenSeen || data.includes('"usage"')) {
         try {
           const parsed = JSON.parse(data);
           if (
-            parsed.usage &&
+            parsed?.usage &&
             typeof parsed.usage === 'object' &&
             !Array.isArray(parsed.usage)
           )
             this.usage = parsed.usage;
+          if (Array.isArray(parsed?.choices))
+            this.tokenSeen ||= parsed.choices.some(
+              (
+                choice: {
+                  delta?: Record<string, unknown>;
+                } | null,
+              ) => {
+                const delta = choice?.delta;
+                return !!(
+                  delta?.content ||
+                  delta?.tool_calls ||
+                  delta?.function_call ||
+                  delta?.refusal ||
+                  delta?.reasoning_content
+                );
+              },
+            );
         } catch {
           /* Ordinary SSE events need not contain JSON. */
         }
@@ -62,6 +80,7 @@ export async function proxyStream(
   let timer: NodeJS.Timeout | undefined;
   let heartbeat: NodeJS.Timeout | undefined;
   let lastWrite = Date.now();
+  let firstTokenAt: number | undefined;
   const fail = (error: unknown) => {
     if (!controller.signal.aborted) controller.abort(error);
     source.destroy(
@@ -98,6 +117,9 @@ export async function proxyStream(
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       if (!bytes.length) continue;
       inspector.push(bytes);
+      if (inspector.tokenSeen) firstTokenAt ??= Date.now();
+      if (inspector.done && firstTokenAt !== undefined)
+        lifecycle.generation = { firstTokenAt, finishedAt: Date.now() };
       if (inspector.dataSeen && lifecycle.ttftMs === undefined)
         lifecycle.ttftMs = Date.now() - lifecycle.startedAt;
       lifecycle.usage = inspector.usage;

@@ -11,8 +11,9 @@ afterEach(async () => {
   await Promise.all(closers.splice(0).map((close) => close()));
   vi.useRealTimers();
 });
-async function fixture() {
+async function fixture(secondWorker = false) {
   const config = await loadConfig('config/gateway.yaml', {});
+  if (secondWorker) config.workers.push({ ...config.workers[0], id: 'mock-2' });
   const adapter: WorkerAdapter = {
     health: vi.fn(async () => ({ ok: true, latencyMs: 2 })),
     listModels: vi.fn(async () => ['mock-model']),
@@ -29,6 +30,42 @@ async function fixture() {
   closers.push(() => registry.close());
   return { config, adapter, registry, entry: registry.entries.get('mock-1')! };
 }
+
+it('aggregates per-model EWMA after 20 successful samples from eligible workers', async () => {
+  const { registry, entry } = await fixture(true);
+  await registry.start();
+  const other = registry.entries.get('mock-2')!;
+  const model = 'mock-model';
+  const first = { ttftMs: 20, tokensPerSec: 100 };
+  const second = { ttftMs: 100, tokensPerSec: 20 };
+  for (let i = 0; i < 15; i++)
+    registry.reserve(entry, model)({ latencyMs: 120, generation: first });
+  for (let i = 0; i < 4; i++)
+    registry.reserve(other, model)({ latencyMs: 240, generation: second });
+  registry.reserve(
+    other,
+    model,
+  )({ latencyMs: 240, generation: second, failed: true });
+  registry.reserve(
+    other,
+    model,
+  )({ latencyMs: 240, generation: second, cancelled: true });
+  expect(
+    registry.modelPerformance(model, registry.eligible(model)),
+  ).toBeUndefined();
+  registry.reserve(other, model)({ latencyMs: 240, generation: second });
+  expect(registry.modelPerformance(model, registry.eligible(model))).toEqual({
+    ttftMs: 40,
+    tokensPerSec: 80,
+  });
+  expect(
+    registry.modelPerformance('another-model', [entry, other]),
+  ).toBeUndefined();
+  registry.drain(other.config.id);
+  expect(
+    registry.modelPerformance(model, registry.eligible(model)),
+  ).toBeUndefined();
+});
 
 it('starts unavailable, probes models and optional metrics, and excludes missing models/draining workers', async () => {
   const { registry, entry } = await fixture();

@@ -187,6 +187,7 @@ describe('one-worker JSON adapter and SDK compatibility', () => {
     const models = await client.models.list();
     expect(models.data).toEqual([
       { id: 'public-model', object: 'model', created: 0, owned_by: 'gateway' },
+      { id: 'auto', object: 'model', created: 0, owned_by: 'gateway' },
     ]);
     const listRequest = requests.find(
       (request) => request.url === '/v1/models',
@@ -194,14 +195,13 @@ describe('one-worker JSON adapter and SDK compatibility', () => {
     expect(listRequest.headers.authorization).toBe('Bearer worker-secret');
   });
 
-  it('rejects unknown models, auto, and unavailable explicit models before upstream I/O', async () => {
+  it('rejects unknown and unavailable explicit models before upstream I/O', async () => {
     const { config, requests } = await fixture();
     const app = createApp(config);
     closers.push(() => app.close());
     for (const [model, status, code] of [
       ['missing', 404, 'model_not_found'],
       ['constructor', 404, 'model_not_found'],
-      ['auto', 400, 'invalid_request'],
       ['other-model', 503, 'no_healthy_worker'],
     ] as const) {
       const response = await app.inject({
@@ -421,7 +421,9 @@ describe('normalized upstream errors', () => {
     closers.push(() => app.close());
     const response = await app.inject('/v1/models');
     expect(response.statusCode).toBe(200);
-    expect(response.json().data).toEqual([]);
+    expect(response.json().data).toEqual([
+      { id: 'auto', object: 'model', created: 0, owned_by: 'gateway' },
+    ]);
     expect((await app.inject('/readyz')).statusCode).toBe(503);
   });
 });

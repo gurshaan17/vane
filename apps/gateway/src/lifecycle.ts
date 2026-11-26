@@ -24,6 +24,7 @@ export interface FinalizedRequest {
   errorCode?: string;
   ttftMs?: number;
   usage?: Record<string, unknown>;
+  generation?: { firstTokenAt: number; finishedAt: number };
   decision?: DecisionRecord;
   durationMs: number;
 }
@@ -36,6 +37,7 @@ export class RequestLifecycle {
   errorCode?: string;
   ttftMs?: number;
   usage?: Record<string, unknown>;
+  generation?: FinalizedRequest['generation'];
   decision?: DecisionRecord;
   streaming = false;
   private done = false;
@@ -126,6 +128,7 @@ export class RequestLifecycle {
       errorCode: this.errorCode,
       ttftMs: this.ttftMs,
       usage: this.usage,
+      ...(this.generation && { generation: this.generation }),
       durationMs: Date.now() - this.startedAt,
     };
     if (this.decision)

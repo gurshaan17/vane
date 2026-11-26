@@ -137,8 +137,14 @@ try {
   assert.equal(usage.total_tokens, usage.prompt_tokens + 1);
   assert.deepEqual(
     (await client.models.list()).data.map((model) => model.id),
-    ['mock-model'],
+    ['mock-model', 'auto'],
   );
+  const auto = await client.chat.completions.create({
+    model: 'auto',
+    max_tokens: 1,
+    messages: [{ role: 'user', content: 'Hello' }],
+  });
+  assert.equal(auto.model, 'mock-model');
   await assert.rejects(
     client.chat.completions.create({
       model: 'missing',
@@ -151,6 +157,7 @@ try {
     JSON.stringify({
       node: process.version,
       compiledChat: 'passed',
+      compiledAuto: 'passed',
       compiledStreaming: 'passed',
       compiledModels: 'passed',
       unknownModel: 'passed',

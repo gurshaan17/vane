@@ -92,6 +92,16 @@ export interface RoutingStrategy {
     outcome: { ok: boolean; latencyMs: number; ttftMs?: number },
   ): void;
 }
+export interface ModelScore {
+  model: string;
+  score: number;
+  qualityFallback: boolean;
+  qualitySource: 'placeholder' | 'evaluation';
+}
+export interface ModelSelection {
+  modelRanking: ModelScore[];
+  modelWeights: { quality: number; latency: number; cost: number };
+}
 export interface DecisionRecord {
   requestId: string;
   at: number;
@@ -101,7 +111,9 @@ export interface DecisionRecord {
   priority: Priority;
   modelRequested: string;
   modelSelected: string;
-  modelRanking?: Array<{ model: string; score: number }>;
+  modelRanking?: ModelScore[];
+  modelWeights?: ModelSelection['modelWeights'];
+  modelFallback?: boolean;
   strategy: string;
   workerId?: string;
   attempts: number;

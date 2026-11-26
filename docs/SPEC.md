@@ -234,7 +234,14 @@ interface DecisionRecord {
   priority: Priority;
   modelRequested: string;
   modelSelected: string;
-  modelRanking?: Array<{ model: string; score: number }>;
+  modelRanking?: Array<{
+    model: string;
+    score: number;
+    qualityFallback: boolean;
+    qualitySource: 'placeholder' | 'evaluation';
+  }>;
+  modelWeights?: { quality: number; latency: number; cost: number };
+  modelFallback?: boolean;
   strategy: string;
   workerId?: string;
   attempts: number;
@@ -381,7 +388,11 @@ Weights by priority (configurable):
 | balanced | 0.40 | 0.40 | 0.20 |
 | high_quality | 0.75 | 0.15 | 0.10 |
 
-Latency estimate for a model: ttft + expectedOutputTokens / tokensPerSec. Use the live EWMA values aggregated over the model's healthy workers once there are at least 20 samples, otherwise the baseline values. expectedOutputTokens is the request's max_tokens, capped by a per-task default (for example 256 for chat, 512 for code).
+Estimate latency in milliseconds as `ttftMs + (expectedOutputTokens / tokensPerSec) * 1000`. The expected output is the request's `max_completion_tokens` or `max_tokens`, capped at 512 for code, reasoning and summarization, 0 for embeddings, and 256 for other tasks. Omitted limits use the task cap. Compatibility checks use the full explicit limit.
+
+The registry maintains TTFT and throughput EWMAs per worker and canonical model using `health.ewmaAlpha`. Samples come from successful streams with a first generated delta, a terminal marker, at least two reported completion tokens and positive elapsed generation time. Throughput uses the number of completion tokens after the first divided by time from the first generated delta to the terminal marker. Once currently eligible workers contribute at least 20 samples for a model, the selector averages their EWMAs weighted by sample count. It uses the configured baseline below that threshold. To contribute samples, request `stream_options.include_usage` from workers that provide completion token counts.
+
+Missing task quality falls back to the chat score, or zero when both scores are absent. The decision records that fallback and the configured quality source. Missing cost receives the best known cost term and shares its tie-break value. Equal metric values, including all-zero quality or latency and free models, receive a normalized term of 1.
 
 Worked example (code task, two eligible models):
 

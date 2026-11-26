@@ -1,6 +1,6 @@
 # Inference Gateway implementation plan
 
-Status: execution in progress; **Phases 1–12 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
+Status: execution in progress; **Phases 1–13 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
 
 This plan divides the specification into small deliverables that can be reviewed and verified independently. A phase is complete only when its exit checks pass. Phases 1–5 deliver the usable P0 path. Keep later functionality out of earlier phases unless required to make that phase work.
 
@@ -8,7 +8,7 @@ This plan divides the specification into small deliverables that can be reviewed
 
 Present: pnpm workspace, strict TypeScript base configuration, shared chat interfaces, a JSON/SSE gateway proxy, a reproducible mock worker, example configuration and a lockfile.
 
-Phases 1–6 provide compiled workspace builds, schema-derived configuration, a tested HTTP request lifecycle, an Undici adapter and a probed worker registry. Official OpenAI SDK JSON chat and model listing pass on Node 22.19.0, along with compiled startup and graceful shutdown. Phase 4's offline frozen install closes Phase 1's remaining verification gap. Readiness now requires an eligible worker with a configured loaded model. The gateway supports SSE streaming and explicitly rejects `auto` until its owning phase implements it; baseline multi-worker routing, bounded retries, per-worker circuit breakers and a bounded dispatch queue are implemented; task analysis and explicit-model compatibility checks are implemented; authentication and adaptive routing are pending.
+Phases 1–13 deliver the compiled workspace, schema-derived configuration, HTTP request lifecycle, JSON and SSE proxying, mock workers, health probes, baseline routing, bounded retries, circuit breakers, dispatch queue, task analysis and automatic model selection. Readiness requires an eligible worker serving a configured model. Authentication and adaptive routing are pending.
 
 ## Execution rules
 
@@ -201,6 +201,8 @@ These clarify implementation ambiguities; changes to public behavior should be r
 **Exit:** property checks never accept missing capabilities; explicit models stay explicit; hints cannot bypass payload requirements.
 
 ## Phase 13 — Automatic model selection
+
+**Status:** complete. See the Phase 13 completion record below.
 
 **Depends on:** 12. **Spec:** section 7.6.
 
@@ -459,3 +461,13 @@ Added `analyzer.ts`, which produces `{ task, requiredCapabilities, estimatedProm
 Added `models.ts` `ModelRegistry`, which maps canonical IDs and aliases to `ModelSpec` records and derives key permission sets from `allowedModels` (aliases resolve to canonical IDs; `*` or no configured keys means unrestricted; an unknown key is denied). Explicit requests resolve the alias, check permission with 403 `model_not_permitted` before any capability detail, then check compatibility with 422 `no_compatible_model` for missing capabilities or when prompt tokens plus the output budget are not strictly below `contextWindow`. The resolved model is returned unchanged and is never substituted or reranked. Dispatch analyzes the request once (or consumes `request.analysis`), rejects `auto` as before and resolves the explicit model through the registry before capacity selection. A compatible model with no eligible worker still fails later with 503 `no_healthy_worker`, keeping incompatibility and unavailability distinct. App-level decisions record the analyzed task and `taskSource`. `config/gateway.yaml` now declares the mock model as `chat, streaming`.
 
 Tests cover hint precedence, payload requirements with a conflicting hint, rule ordering and the bounded window, default fallback, hostile-body safety, token and output-budget estimates, alias canonicalization, 404/403 ordering, `*`/unknown-key permissions, missing-capability and strict context-window 422s, and an HTTP integration case proving 422 compatibility rejection before worker I/O, hints that cannot bypass vision, a 200 for the vision model, 503 for an unserved compatible model and a 422 for an oversized context. Verification: pnpm test (15 files, 238 tests), pnpm typecheck, pnpm lint and pnpm build pass on Node 24.15.0; Node 22 remains unverified. The workspace Prettier check still reports CRLF differences across pre-existing Windows files; the new files are formatted. Automatic model ranking remains Phase 13.
+
+### Phase 13 completion
+
+`model: auto` ranks permitted, compatible models with eligible workers by normalized quality, latency and cost. Low-latency mode applies the configured quality floor. Ties resolve by effective cost and canonical model ID. The ranking records task-quality fallback and marks placeholder quality. Model listing includes the virtual `auto` ID.
+
+Dispatch can advance through the original ranking for `auto` when the current model has no eligible worker for the request. Existing queue, attempt and deadline limits apply. Explicit requests stay pinned to their canonical model. The selected model and fallback status are returned in headers. Finalized decisions record the full ranking and effective weights.
+
+Latency starts from the configured baseline. The selector switches to sample-weighted per-model EWMAs when eligible workers contribute at least 20 successful streams with usable generation timing and token counts. The selector specification documents task caps, sample eligibility and missing-value handling. [Model selector specification](SPEC.md#76-model-registry-and-model-selector)
+
+On Node 22.19.0 with pnpm 10.14.0, all 248 tests, type checking, lint, formatting and compiled SDK smoke checks passed. Tests reproduce the worked example for each priority and cover model fallback, explicit-model pinning and live aggregation. The cancellation test uses a single-use client connection to fix a teardown timeout reproduced on the Phase 12 baseline.

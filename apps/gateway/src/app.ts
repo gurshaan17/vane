@@ -3,6 +3,7 @@ import { proxyStream } from './streaming.js';
 import Fastify from 'fastify';
 import type {
   DecisionRecord,
+  ModelSelection,
   GatewayRequest,
   RequestExtensions,
 } from '@gateway/shared';
@@ -34,8 +35,10 @@ export type ChatDispatch = (
     release: (result: FinalizedRequest) => void,
     route?: Pick<DecisionRecord, 'strategy' | 'workerId' | 'modelSelected'> & {
       attempts?: number;
+      modelFallback?: boolean;
     },
   ) => void,
+  onRanking?: (selection: ModelSelection) => void,
 ) => Promise<{
   statusCode: number;
   body: unknown;
@@ -194,6 +197,7 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
           Object.assign(lifecycle.decision, { attempts: 1 }, route);
         lifecycle.addFinalizer(callback);
       },
+      (selection) => Object.assign(lifecycle.decision!, selection),
     );
     lifecycle.signal.throwIfAborted();
     if (gatewayRequest.stream && result.body instanceof Readable) {

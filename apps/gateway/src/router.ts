@@ -101,7 +101,11 @@ export class WorkerRouter {
       )!;
       const entry = available.find((entry) => entry.state === state)!;
       if (this.breaker.admit(entry))
-        return { entry, release: this.registry.reserve(entry), strategy: name };
+        return {
+          entry,
+          release: this.registry.reserve(entry, ctx.model),
+          strategy: name,
+        };
       available = available.filter((candidate) => candidate !== entry);
     }
     const saturated = eligible.some(

@@ -17,7 +17,24 @@ it('inspects arbitrary byte and UTF-8 splits and captures terminal usage', () =>
   );
   for (const byte of data) inspector.push(Buffer.from([byte]));
   expect(inspector.done).toBe(true);
+  expect(inspector.tokenSeen).toBe(true);
   expect(inspector.usage).toEqual({ total_tokens: 2 });
+});
+
+it('uses generated content rather than the SSE role or usage for the first-token observation', () => {
+  const inspector = new SSEInspector();
+  inspector.push(
+    Buffer.from(
+      'data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n',
+    ),
+  );
+  expect(inspector.tokenSeen).toBe(false);
+  inspector.push(
+    Buffer.from(
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0}]}}]}\n\n',
+    ),
+  );
+  expect(inspector.tokenSeen).toBe(true);
 });
 
 it('bounds incomplete SSE events', () => {
@@ -159,9 +176,10 @@ it('releases upstream work on client cancellation', async () => {
   });
   const address = await app.listen({ port: 0, host: '127.0.0.1' });
   const controller = new AbortController();
+  // Use a single-use client connection so teardown can finish after cancellation.
   const response = await fetch(`${address}/v1/chat/completions`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', connection: 'close' },
     body: JSON.stringify(request.payload),
     signal: controller.signal,
   });

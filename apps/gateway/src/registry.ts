@@ -14,6 +14,7 @@ interface ProbeState {
   observed: boolean;
   latencySamples: number;
   ttftSamples: number;
+  modelObservations: Map<string, ModelObservation>;
   outcomes: Array<{ at: number; failed: boolean }>;
   timer?: NodeJS.Timeout;
   controller?: AbortController;
@@ -24,6 +25,13 @@ export interface WorkerOutcome {
   cancelled?: boolean;
   latencyMs: number;
   ttftMs?: number;
+  generation?: { ttftMs: number; tokensPerSec: number };
+}
+
+interface ModelObservation {
+  count: number;
+  ttftMs: number;
+  tokensPerSec: number;
 }
 
 /** Owns worker resources and observations; routing algorithms consume eligible entries later. */
@@ -80,6 +88,7 @@ export class WorkerRegistry {
         observed: false,
         latencySamples: 0,
         ttftSamples: 0,
+        modelObservations: new Map(),
         outcomes: [],
       });
     }
@@ -233,7 +242,24 @@ export class WorkerRegistry {
     }
   }
 
-  reserve(entry: WorkerEntry) {
+  modelPerformance(model: string, eligible: readonly WorkerEntry[]) {
+    let count = 0;
+    let ttftMs = 0;
+    let tokensPerSec = 0;
+    for (const entry of eligible) {
+      const observation = this.probes
+        .get(entry.config.id)
+        ?.modelObservations.get(model);
+      if (!observation) continue;
+      count += observation.count;
+      const weight = observation.count / count;
+      ttftMs += weight * (observation.ttftMs - ttftMs);
+      tokensPerSec += weight * (observation.tokensPerSec - tokensPerSec);
+    }
+    if (count >= 20) return { ttftMs, tokensPerSec };
+  }
+
+  reserve(entry: WorkerEntry, model?: string) {
     const state = entry.state;
     const probe = this.probes.get(entry.config.id)!;
     const breaker = this.breakers.get(entry.config.id)!;
@@ -246,10 +272,26 @@ export class WorkerRegistry {
       breaker.record(outcome);
       this.changed(entry);
       if (outcome.cancelled) return;
+      const alpha = this.config.health.ewmaAlpha;
+      if (model && outcome.generation && !outcome.failed) {
+        const previous = probe.modelObservations.get(model);
+        const { ttftMs, tokensPerSec } = outcome.generation;
+        probe.modelObservations.set(
+          model,
+          previous
+            ? {
+                count: previous.count + 1,
+                ttftMs: previous.ttftMs + alpha * (ttftMs - previous.ttftMs),
+                tokensPerSec:
+                  previous.tokensPerSec +
+                  alpha * (tokensPerSec - previous.tokensPerSec),
+              }
+            : { count: 1, ttftMs, tokensPerSec },
+        );
+      }
       probe.outcomes.push({ at: Date.now(), failed: outcome.failed === true });
       this.refresh(entry, probe);
       state.sampleCount++;
-      const alpha = this.config.health.ewmaAlpha;
       state.ewmaLatencyMs = probe.latencySamples++
         ? alpha * outcome.latencyMs + (1 - alpha) * state.ewmaLatencyMs
         : outcome.latencyMs;
