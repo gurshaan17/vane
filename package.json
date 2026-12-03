@@ -12,7 +12,8 @@
     "format:check": "prettier --check .",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run --passWithNoTests",
-    "test:smoke": "pnpm build && node scripts/smoke-http.mjs"
+    "test:smoke": "pnpm build && node scripts/smoke-http.mjs",
+    "dashboard": "pnpm --filter @gateway/dashboard dev"
   },
   "packageManager": "pnpm@10.14.0",
   "engines": {
@@ -23,6 +24,7 @@
     "@eslint/js": "9.39.1",
     "@types/node": "22.19.0",
     "eslint": "9.39.1",
+    "eslint-plugin-react-hooks": "7.1.1",
     "prettier": "3.6.2",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
