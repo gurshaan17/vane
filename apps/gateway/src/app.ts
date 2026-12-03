@@ -15,31 +15,31 @@ import {
   type FinalizedRequest,
 } from './lifecycle.js';
 import { normalizeExtensions, validateChatBody } from './validation.js';
-import { createWorkerDispatch } from './dispatch.js';
 import { analyzeRequest, maxOutputTokens } from './analyzer.js';
-import { Authenticator, requireRole, type Principal } from './auth.js';
-import { Admission, type RateLimitStore } from './ratelimit.js';
+import { requireRole, type Principal } from './auth.js';
+import type { Admission, RateLimitStore } from './ratelimit.js';
 import {
-  MemoryCacheStore,
   StreamCapture,
-  canonicalJson,
   entryFromCompletion,
   replayEvents,
   reuseKey,
-  sha256,
   type CacheStore,
 } from './cache.js';
+import { Runtime, type Generation } from './runtime.js';
+import type { Coalescer } from './coalescer.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
     workerRegistry: import('./registry.js').WorkerRegistry;
     admission: Admission;
     responseCache: CacheStore;
-    coalescer: import('./coalescer.js').Coalescer<unknown, unknown>;
+    coalescer: Coalescer<unknown, unknown>;
+    runtime: Runtime;
   }
   interface FastifyRequest {
     lifecycle: RequestLifecycle | null;
     principal: Principal | null;
+    generation: Generation | null;
   }
 }
 
@@ -73,32 +73,11 @@ export interface AppOptions {
   rateLimitStore?: RateLimitStore;
   /** Override the response cache store (tests inject a fake clock). */
   cacheStore?: CacheStore;
+  /** Re-read and validate configuration for POST /admin/config/reload and SIGHUP. */
+  loadConfig?: () => Promise<ResolvedConfig>;
 }
 
 export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
-  if (config.rateLimit.store !== 'memory')
-    throw new Error(
-      'rateLimit.store: only the memory store is implemented; Redis is deferred work',
-    );
-  if (config.cache.store !== 'memory')
-    throw new Error(
-      'cache.store: only the memory store is implemented; Redis is deferred work',
-    );
-  const authenticator = new Authenticator(config.auth.keys);
-  const cache =
-    options.cacheStore ??
-    new MemoryCacheStore({
-      maxEntries: config.cache.maxEntries,
-      maxEntryBytes: config.cache.maxEntryBytes,
-      maxTotalBytes: config.cache.maxTotalBytes,
-      ttlMs: config.cache.ttlSeconds * 1000,
-    });
-  // Entries are tied to the model catalogue they were produced under.
-  const cacheRevision = sha256(canonicalJson(config.models)).slice(0, 16);
-  const admission = new Admission(
-    config.limits.maxGlobalInFlight,
-    options.rateLimitStore,
-  );
   const app = Fastify({
     logger: { level: config.logging.level },
     bodyLimit: config.server.bodyLimitBytes,
@@ -122,12 +101,32 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
         );
     },
   });
+  const runtime = new Runtime(config, {
+    rateLimitStore: options.rateLimitStore,
+    cacheStore: options.cacheStore,
+    loadConfig: options.loadConfig,
+    log: app.log,
+  });
+  const onFinalize = (result: FinalizedRequest) => {
+    runtime.record(result);
+    options.onFinalize?.(result);
+  };
   // Do not silently discard excess headers before our count validation sees them.
   app.server.maxHeadersCount = 0;
   app.decorateRequest('lifecycle', null);
   app.decorateRequest('principal', null);
-  app.decorate('admission', admission);
-  if (authenticator.open)
+  app.decorateRequest('generation', null);
+  app.decorate('runtime', runtime);
+  app.decorate('admission', runtime.admission);
+  app.decorate('workerRegistry', {
+    getter: () => runtime.current.dispatch.registry,
+  });
+  app.decorate('responseCache', { getter: () => runtime.cache });
+  app.decorate('coalescer', {
+    getter: () =>
+      runtime.current.dispatch.coalescer as Coalescer<unknown, unknown>,
+  });
+  if (runtime.current.authenticator.open)
     app.log.warn(
       'auth.keys is empty: API authentication and per-key limits are disabled',
     );
@@ -137,8 +136,12 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
       request,
       reply,
       config.server.defaultTimeoutMs,
-      options.onFinalize,
+      onFinalize,
     );
+    // The request keeps the configuration generation it arrived under.
+    const generation = runtime.acquire();
+    request.generation = generation;
+    request.lifecycle.addFinalizer(() => runtime.release(generation));
     const rawHeaders = request.raw.rawHeaders;
     const bytes = rawHeaders.reduce(
       (sum, value) => sum + Buffer.byteLength(value) + 2,
@@ -157,7 +160,9 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     const path = request.url.split('?', 1)[0];
     const admin = path === '/admin' || path.startsWith('/admin/');
     if (admin || path.startsWith('/v1/')) {
-      request.principal = authenticator.authenticate(request.headers);
+      request.principal = generation.authenticator.authenticate(
+        request.headers,
+      );
       if (admin) requireRole(request.principal, 'admin');
     }
     // Header deadlines also cover clients that stall while uploading their body.
@@ -192,37 +197,32 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
   });
   app.get('/healthz', async () => ({ ok: true }));
 
-  const workerDispatch = createWorkerDispatch(config);
-  app.decorate('workerRegistry', workerDispatch.registry);
-  app.decorate('responseCache', cache);
-  app.decorate(
-    'coalescer',
-    workerDispatch.coalescer as import('./coalescer.js').Coalescer<
-      unknown,
-      unknown
-    >,
-  );
   app.addHook('onReady', async () => {
-    await workerDispatch.registry.start();
+    await runtime.start();
   });
   app.addHook('preClose', async () => {
-    workerDispatch.registry.stop();
+    runtime.stop();
   });
   app.get('/readyz', async (_request, reply) => {
-    const ready = workerDispatch.registry.ready;
+    const ready = runtime.current.dispatch.registry.ready;
     return reply.code(ready ? 200 : 503).send({ ready });
   });
   app.addHook('onClose', async () => {
-    await workerDispatch.close();
+    await runtime.close();
   });
   app.get('/v1/models', async (request) =>
-    workerDispatch.listModels(
+    request.generation!.dispatch.listModels(
       request.lifecycle!.signal,
       request.principal!.keyId,
     ),
   );
-  const dispatch = options.dispatchChat ?? workerDispatch.chat;
   app.post('/v1/chat/completions', async (request, reply) => {
+    // Policy comes from the request's own generation, even if a reload lands mid-request.
+    const generation = request.generation!;
+    const config = generation.config;
+    const workerDispatch = generation.dispatch;
+    const dispatch = options.dispatchChat ?? workerDispatch.chat;
+    const { admission, cache } = runtime;
     const body = validateChatBody(request.body, config.server.maxMessages);
     const principal = request.principal!;
     const requested = normalizeExtensions(body, request.headers);
@@ -282,7 +282,7 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
       bypass: extensions.cache === 'bypass',
       routingOverride: extensions.routing !== undefined,
       requireDeterministic: config.cache.requireDeterministic,
-      revision: cacheRevision,
+      revision: generation.cacheRevision,
     });
     const key = 'key' in reuse ? reuse.key : undefined;
     const cacheKey = config.cache.enabled ? key : undefined;

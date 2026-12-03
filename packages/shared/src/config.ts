@@ -83,6 +83,8 @@ export const gatewayConfigSchema = z
       .object({
         port: integer.max(65535).default(8080),
         adminPort: integer.max(65535).default(8081),
+        // The admin plane is local-only unless explicitly exposed.
+        adminHost: z.string().min(1).default('127.0.0.1'),
         bodyLimitBytes: integer.default(1048576),
         maxMessages: integer.default(1024),
         maxHeaderBytes: integer.default(16384),

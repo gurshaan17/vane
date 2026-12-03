@@ -245,7 +245,8 @@ export class Admission {
   private global = 0;
 
   constructor(
-    private readonly maxGlobalInFlight: number,
+    /** Mutable: a configuration reload can raise or lower the cap. */
+    public maxGlobalInFlight: number,
     readonly store: RateLimitStore = new MemoryRateLimitStore(),
   ) {}
 

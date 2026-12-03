@@ -611,6 +611,8 @@ Decision records. The last observability.decisionBuffer (default 1000) records a
 | POST /admin/workers, DELETE /admin/workers/:id | Register or remove a worker at runtime | Stretch |
 | API key management | Create, rotate and revoke keys | Stretch |
 
+Reload scope. Each request keeps the configuration generation it arrived under until it finishes. A reload builds and probes the replacement workers before swapping. The previous generation's pools close once its last request finishes, or stop admitting new attempts after server.shutdownGraceMs. These settings cannot be reloaded and need a restart: server, logging, observability, rateLimit.store, rateLimit.failMode and cache.store. Quota buckets are kept per key ID, so a key keeps its spent quota and picks up new limits on its next request. A revoked key is rejected from the next request on. A change to models or auth clears the response cache; a change to the cache size limits rebuilds it. Worker health, breaker state and latency history start fresh in the new generation.
+
 ### 7.15 Dashboard
 
 A React app that polls /admin/stats every 1 to 2 seconds for live views, and loads benchmark result files for comparison views. Grafana remains available for deeper metric exploration.
@@ -670,6 +672,7 @@ One YAML file, validated at startup by zod schemas from packages/shared. Invalid
 server:
   port: 8080
   adminPort: 8081
+  adminHost: 127.0.0.1                     # admin listener interface; local-only by default
   bodyLimitBytes: 1048576
   defaultTimeoutMs: 120000
   shutdownGraceMs: 30000

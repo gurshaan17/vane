@@ -92,8 +92,10 @@ try {
   });
   await ready(`http://127.0.0.1:${workerPort}/health`, worker);
   const gatewayPort = await freePort();
+  const adminPort = await freePort();
   const config = await loadConfig(join(root, 'config/gateway.yaml'), {});
   config.server.port = gatewayPort;
+  config.server.adminPort = adminPort;
   config.logging.level = 'silent';
   config.workers[0].baseUrl = `http://127.0.0.1:${workerPort}`;
   const apiKey = 'local-smoke-only';
@@ -106,12 +108,22 @@ try {
       allowedModels: ['*'],
       limits: { rpm: 100, tpm: 100000, maxConcurrent: 4 },
     },
+    {
+      id: 'ops',
+      name: 'Smoke admin',
+      hashEnv: 'SMOKE_ADMIN_SHA256',
+      roles: ['admin'],
+      allowedModels: ['*'],
+      limits: { rpm: 100, tpm: 100000, maxConcurrent: 4 },
+    },
   ];
+  const adminKey = 'local-smoke-admin-only';
   const configPath = join(temporary, 'gateway.json');
   await writeFile(configPath, JSON.stringify(config));
   const gateway = start('apps/gateway/dist/server.js', {
     GATEWAY_CONFIG: configPath,
     SMOKE_KEY_SHA256: createHash('sha256').update(apiKey).digest('hex'),
+    SMOKE_ADMIN_SHA256: createHash('sha256').update(adminKey).digest('hex'),
   });
   await ready(`http://127.0.0.1:${gatewayPort}/healthz`, gateway);
   const unauthorized = new OpenAI({
@@ -182,6 +194,35 @@ try {
     }),
     { status: 404, code: 'model_not_found' },
   );
+  const admin = (path, key = adminKey) =>
+    fetch(`http://127.0.0.1:${adminPort}${path}`, {
+      headers: { authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(2000),
+    });
+  assert.equal((await admin('/admin/stats', apiKey)).status, 403);
+  const stats = await (await admin('/admin/stats')).json();
+  assert.equal(stats.configVersion, 1);
+  assert.ok(stats.totals.requests >= 4);
+  const effective = await (await admin('/admin/config')).text();
+  assert.ok(
+    !effective.includes(createHash('sha256').update(apiKey).digest('hex')),
+  );
+  // SIGHUP re-reads the file; an invalid file is rejected and the old config stays.
+  await writeFile(configPath, '{not valid');
+  gateway.child.kill('SIGHUP');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal((await (await admin('/admin/config')).json()).version, 1);
+  config.limits.maxGlobalInFlight = 321;
+  await writeFile(configPath, JSON.stringify(config));
+  gateway.child.kill('SIGHUP');
+  let reloaded;
+  for (let attempt = 0; attempt < 50 && !reloaded; attempt++) {
+    const body = await (await admin('/admin/config')).json();
+    if (body.version === 2) reloaded = body;
+    else await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(reloaded?.config.limits.maxGlobalInFlight, 321);
+  assert.equal((await client.models.list()).data[0].id, 'mock-model');
   assert.deepEqual(await stop(gateway.child), { code: 0, signal: null });
   console.log(
     JSON.stringify({
@@ -192,6 +233,8 @@ try {
       compiledStreaming: 'passed',
       compiledModels: 'passed',
       unknownModel: 'passed',
+      adminPlane: 'passed',
+      sighupReload: 'passed',
       gracefulShutdown: 'passed',
     }),
   );

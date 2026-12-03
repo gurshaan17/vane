@@ -1,6 +1,6 @@
 # Inference Gateway implementation plan
 
-Status: execution in progress; **Phases 1–15 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
+Status: execution in progress; **Phases 1–16 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
 
 This plan divides the specification into small deliverables that can be reviewed and verified independently. A phase is complete only when its exit checks pass. Phases 1–5 deliver the usable P0 path. Keep later functionality out of earlier phases unless required to make that phase work.
 
@@ -8,7 +8,7 @@ This plan divides the specification into small deliverables that can be reviewed
 
 Present: pnpm workspace, strict TypeScript base configuration, shared chat interfaces, a JSON/SSE gateway proxy, a reproducible mock worker, example configuration and a lockfile.
 
-Phases 1–15 deliver the compiled workspace, schema-derived configuration, HTTP request lifecycle, JSON and SSE proxying, mock workers, health probes, baseline routing, bounded retries, circuit breakers, dispatch queue, task analysis, automatic model selection, API-key authentication, admission control, the exact response cache and request coalescing. Readiness requires an eligible worker serving a configured model. The admin plane and adaptive routing are pending.
+Phases 1–16 deliver the compiled workspace, schema-derived configuration, HTTP request lifecycle, JSON and SSE proxying, mock workers, health probes, baseline routing, bounded retries, circuit breakers, dispatch queue, task analysis, automatic model selection, API-key authentication, admission control, the exact response cache, request coalescing, the admin plane and configuration reload. Readiness requires an eligible worker serving a configured model. Observability exports and adaptive routing are pending.
 
 ## Execution rules
 
@@ -243,6 +243,8 @@ These clarify implementation ambiguities; changes to public behavior should be r
 **Exit:** cache hits skip dispatch; parameter/key differences cannot collide; truncated streams never cache; coalescing cancellation has no leaks.
 
 ## Phase 16 — Admin plane and config reload
+
+**Status:** complete. See the Phase 16 completion record below.
 
 **Depends on:** 7, 10, 13–15. **Spec:** section 7.14.
 
@@ -572,8 +574,80 @@ HTTP and dispatch integration tests cover:
 **Limitations:**
 
 - Redis cache storage is deferred; like the rate-limit store, the interface is synchronous.
-- The catalogue revision changes the key when models change, but entries are not invalidated on key-permission changes beyond the re-check at hit time. Explicit invalidation on reload is Phase 16 work.
+- The catalogue revision changes the key when models change, but entries are not invalidated on key-permission changes beyond the re-check at hit time. Phase 16 adds explicit invalidation on reload.
 - Streaming followers (a replay buffer) and embedding micro-batching are not implemented.
 - If every waiter leaves a shared execution, its result is discarded and not stored.
 - The gateway does not inject `stream_options.include_usage` upstream, so streamed entries carry usage only when the original client asked for it.
 - Cache and coalescing metrics arrive with Phase 17.
+
+### Phase 16 completion
+
+Recorded by the commit containing this entry.
+
+**Admin listener.** `admin.ts` serves the admin plane as its own Fastify instance on `server.adminPort`. It binds to the new `server.adminHost`, which defaults to `127.0.0.1`. Every route requires a key with the `admin` role: 401 without a valid key, 403 for other keys. In open mode the listener is unauthenticated, like the public API, and a startup warning says so. The public listener no longer exposes any admin route; an admin key gets 404 there. Startup opens the admin listener, runs the first probe round, then opens the public listener.
+
+**Endpoints.** The response shapes are shared DTOs in `packages/shared/src/admin.ts`, for the Phase 19 dashboard.
+
+- `GET /admin/workers`: health, breaker, in-flight and capacity, loaded models, EWMA latency and TTFT, error rate and last probe time per worker. Credentials are never included.
+- `GET /admin/models`: the catalogue with baseline, live latency estimate (null until enough samples) and eligible workers.
+- `GET /admin/decisions?limit=N`: newest-first decisions from a ring buffer bounded by `observability.decisionBuffer`. Default 100; invalid limits get 400.
+- `GET /admin/stats`: a 60-second window (rate, 5xx error rate, cancellations, latency and TTFT p50/p95/p99, cache hit rate over cache-eligible requests, coalesced count, per-model counts), cumulative totals, cache size, worker snapshots and event-loop delay sampled every 5 s. The window is capped at 50,000 samples.
+- `GET /admin/config`: the effective configuration with key hashes and worker API keys redacted, plus its version and load time.
+- `POST /admin/config/reload`: see below.
+
+**Generations.** `runtime.ts` holds the configuration as numbered generations. Each generation is one validated config plus what is built from it: authenticator, worker registry and pools, router, queue, model selector, coalescer and cache revision. Each request leases the generation current when it arrives and uses it for authentication, policy, dispatch and streaming settings until its lifecycle finalizes. Admission counters, quota buckets, the response cache, decision history and statistics live outside generations and survive reloads.
+
+**Reload.** `POST /admin/config/reload` and SIGHUP both call `Runtime.reload()`. It works in this order:
+
+1. Re-read and validate the source, including secret resolution.
+2. Refuse changes to restart-only settings: `server`, `logging`, `observability`, `rateLimit.store`, `rateLimit.failMode`, `cache.store`.
+3. Build the replacement and run its first probe round.
+4. Swap in one synchronous step.
+
+Any failure returns 400 `invalid_config` with the message, closes the partly built replacement and leaves the active generation untouched. A second reload while one is running gets 409. A gateway without a configuration source gets 501. The response lists the new and previous versions and the changed top-level sections.
+
+**Retirement.** The previous generation closes as soon as it has no leases. Otherwise, after `server.shutdownGraceMs` it stops probing and admitting new attempts, and its pools close once in-flight upstream calls finish, which request deadlines bound.
+
+**State after a reload.**
+
+- `limits.maxGlobalInFlight` applies immediately.
+- Quota buckets are keyed by key ID, so spent quota carries over and new limits apply on the next request.
+- A revoked key is rejected from its next request on.
+- A change to `models` or `auth` clears the response cache.
+- A change to the cache size limits rebuilds the store.
+- Worker health, breakers and latency history start fresh in the new generation.
+
+These rules are also in SPEC.md section 7.14.
+
+**Tests:**
+
+- Ring-buffer ordering and capacity, and nearest-rank percentiles.
+- Window expiry, error and cache rates, and cumulative totals.
+
+Admin integration tests cover:
+
+- 401 and 403 on every route, open mode, and no admin routes on the public listener.
+- Redaction checked against every raw secret and hash.
+- Worker, model, decision and stats contents after real traffic, including a cache hit and a 404, and limit validation.
+
+Reload integration tests cover:
+
+- Key rotation and revocation, and the global cap.
+- Five invalid configurations that each leave version 1 serving.
+- YAML errors from a real file, followed by a valid reload.
+- 409 for concurrent reloads and 501 without a source.
+- An active request held across a reload: it finishes on the old generation while new requests use the new alias, and the old generation then closes.
+- Bounded retirement.
+- Cache invalidation and store rebuild.
+- Quota carry-over.
+
+The compiled smoke test now checks the admin listener (403 for a client key, stats, redaction) and SIGHUP: an invalid file is rejected and the old configuration stays, then a valid file reloads to version 2.
+
+**Verification:** `pnpm test` (24 files, 330 tests), `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm build` and `pnpm test:smoke` pass on Node 26.7.0. Node 22 remains unverified on this machine. The existing queue FIFO and retry-deadline integration tests occasionally time out under full-suite load. The queue test fails the same way on the Phase 15 baseline (1 in 8 runs).
+
+**Limitations:**
+
+- While an old generation still has requests in flight, a worker's concurrency can briefly exceed `maxConcurrency`, because each generation counts in-flight requests separately.
+- Breaker and health state are not carried across reloads.
+- Draining, adding or removing workers at runtime, and managing API keys, remain stretch items.
+- Event-loop delay is reported but not yet used for shedding (Phase 17). Prometheus metrics are Phase 17.
