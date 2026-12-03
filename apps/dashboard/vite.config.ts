@@ -20,6 +20,20 @@ const proxy: Record<string, ProxyOptions> = {
         // A server-side key wins over anything the browser sent.
         if (adminKey) request.setHeader('authorization', `Bearer ${adminKey}`);
       });
+      // Answer an unreachable gateway with 502 (Vite's default is an empty 500),
+      // so the dashboard can say the gateway is down rather than erroring.
+      // Registered before Vite's own handler, which skips sent responses.
+      server.on('error', (error, _request, response) => {
+        if (!('writeHead' in response) || response.headersSent) return;
+        response.writeHead(502, { 'content-type': 'application/json' }).end(
+          JSON.stringify({
+            error: {
+              message: `Gateway admin listener unreachable at ${target}: ${error.message}`,
+              type: 'bad_gateway',
+            },
+          }),
+        );
+      });
     },
   },
 };
