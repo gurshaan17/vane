@@ -295,13 +295,18 @@ export function createWorkerDispatch(config: ResolvedConfig) {
     throw lastError;
   };
 
-  async function listModels(signal: AbortSignal) {
+  async function listModels(signal: AbortSignal, keyId: string) {
     signal.throwIfAborted();
+    const permitted = models.permitted(keyId);
     return {
       object: 'list',
       data: [
         ...config.models
-          .filter((model) => registry.eligible(model.id).length > 0)
+          .filter(
+            (model) =>
+              (!permitted || permitted.has(model.id)) &&
+              registry.eligible(model.id).length > 0,
+          )
           .map((model) => model.id),
         'auto',
       ].map((id) => ({

@@ -1,4 +1,4 @@
-# Local scaffold only: authentication is implemented in Phase 14.
+# Local scaffold only. With no auth.keys the gateway runs open (no API keys or per-key limits).
 server:
   port: 8080
   adminPort: 8082

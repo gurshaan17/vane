@@ -1,6 +1,6 @@
 # Inference Gateway implementation plan
 
-Status: execution in progress; **Phases 1–13 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
+Status: execution in progress; **Phases 1–14 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
 
 This plan divides the specification into small deliverables that can be reviewed and verified independently. A phase is complete only when its exit checks pass. Phases 1–5 deliver the usable P0 path. Keep later functionality out of earlier phases unless required to make that phase work.
 
@@ -8,7 +8,7 @@ This plan divides the specification into small deliverables that can be reviewed
 
 Present: pnpm workspace, strict TypeScript base configuration, shared chat interfaces, a JSON/SSE gateway proxy, a reproducible mock worker, example configuration and a lockfile.
 
-Phases 1–13 deliver the compiled workspace, schema-derived configuration, HTTP request lifecycle, JSON and SSE proxying, mock workers, health probes, baseline routing, bounded retries, circuit breakers, dispatch queue, task analysis and automatic model selection. Readiness requires an eligible worker serving a configured model. Authentication and adaptive routing are pending.
+Phases 1–14 deliver the compiled workspace, schema-derived configuration, HTTP request lifecycle, JSON and SSE proxying, mock workers, health probes, baseline routing, bounded retries, circuit breakers, dispatch queue, task analysis, automatic model selection, API-key authentication and admission control. Readiness requires an eligible worker serving a configured model. Caching, the admin plane and adaptive routing are pending.
 
 ## Execution rules
 
@@ -215,6 +215,8 @@ These clarify implementation ambiguities; changes to public behavior should be r
 **Exit:** worked example winners and approximate scores match; all priorities have curated expected choices; explicit requests never fall back.
 
 ## Phase 14 — Authentication and admission
+
+**Status:** complete. See the Phase 14 completion record below.
 
 **Depends on:** 3, 13. **Spec:** sections 7.2–7.3; P4.
 
@@ -471,3 +473,59 @@ Dispatch can advance through the original ranking for `auto` when the current mo
 Latency starts from the configured baseline. The selector switches to sample-weighted per-model EWMAs when eligible workers contribute at least 20 successful streams with usable generation timing and token counts. The selector specification documents task caps, sample eligibility and missing-value handling. [Model selector specification](SPEC.md#76-model-registry-and-model-selector)
 
 On Node 22.19.0 with pnpm 10.14.0, all 248 tests, type checking, lint, formatting and compiled SDK smoke checks passed. Tests reproduce the worked example for each priority and cover model fallback, explicit-model pinning and live aggregation. The cancellation test uses a single-use client connection to fix a teardown timeout reproduced on the Phase 12 baseline.
+
+### Phase 14 completion
+
+Recorded by the commit containing this entry.
+
+**Authentication.** `auth.ts` hashes `Authorization: Bearer <key>` with SHA-256 and looks the digest up in a map built from the configured hashes. Raw keys are never stored, compared or logged. Startup rejects two key records with the same hash, ignoring case. Authentication runs in `onRequest` for `/v1/*` and `/admin*` paths, before the body is parsed. Missing, malformed or unknown keys get 401 `invalid_api_key` with `www-authenticate: Bearer`, and no worker I/O happens. `/healthz` and `/readyz` stay unauthenticated.
+
+**Key policy.** The resolved key ID feeds model permissions, so `/v1/models` now lists only the models a key may use, plus `auto`. Priority resolves in this order: the request extension, then the key's `defaultPriority`, then `selector.defaultPriority`. The key schema no longer defaults `defaultPriority`, so the selector default can take effect. A `routing` override, from either the header or the body, is honored only for keys with the `bench` role; other keys silently get the configured strategy. `/admin*` paths require the `admin` role: other keys get 403 `permission_denied`. The admin routes themselves and their separate listener arrive in Phase 16, so an admin key currently reaches a 404.
+
+**Open mode.** When `auth.keys` is empty, the gateway runs open and logs a startup warning. Requests use an anonymous principal with `client` and `bench` roles, no per-key limits, and global shedding still applies. The local `config/gateway.yaml` uses open mode. The compiled smoke test configures a key.
+
+**Admission.** `ratelimit.ts` defines a synchronous `RateLimitStore` (`take`, `adjust`, `acquire`, `release`). `MemoryRateLimitStore` implements per-minute token buckets with continuous refill on a monotonic clock, plus per-key concurrency counters. `Admission.admit` checks the global in-flight cap first, then key concurrency, then the request bucket. The global check returns 503 `gateway_overloaded` with `retry-after: 1` and touches no key quota. Tokens are reserved separately through `ticket.reserveTokens`, at the point where the Phase 15 cache lookup will sit. The reservation is the prompt estimate (`ceil(chars / 4)`) plus `max_completion_tokens`/`max_tokens`. When neither is set, it falls back to the new `rateLimit.defaultMaxTokens` (512).
+
+**Rejections and rollback.** A rejected reservation undoes the request, concurrency and global slots already taken. If the estimate exceeds the key's whole TPM capacity, the request gets 413 `request_too_large` instead of a 429 with a refill time it could never meet. A 429 carries `retry-after`, computed from the bucket refill time (1 s for concurrency), and the `x-ratelimit-remaining-*` headers. Successful JSON and SSE responses carry those headers too.
+
+**Settlement.** Settlement runs exactly once from the lifecycle finalizer:
+
+- Reported usage (`total_tokens`, or prompt plus completion) settles the reservation to actual use. Unused tokens are refunded; excess becomes debt, a negative bucket balance that refill pays off.
+- Unknown usage after a worker was engaged keeps the conservative estimate.
+- Requests that never reached a worker (404, 403, 422 or 503 before dispatch) get the tokens back but still spend their request.
+- A ticket that never reserved tokens, such as a future cache hit, spends one request and no tokens.
+
+**Other changes.** `GatewayError` can now carry response headers. Every 429 and 503 response now has `retry-after`, defaulting to 1 s. Startup refuses `rateLimit.store: redis` instead of silently using memory.
+
+**Tests:**
+
+- Store refill, cap, infinite wait and debt.
+- Concurrency-then-requests ordering, with no residue after rejection.
+- Full rollback when tokens are rejected, and the 413 for impossible reservations.
+- Exactly-once refund and debt.
+- Keeping vs. refunding the estimate when usage is unknown.
+- Cache-hit accounting.
+- Global shedding before key quotas.
+- Bearer parsing and roles.
+
+HTTP integration tests cover:
+
+- 401 before body parsing and with zero worker calls.
+- No forwarding of the client credential.
+- Permission-filtered model listing and key priority defaults.
+- Bench-only routing overrides through both header and body.
+- Admin role gating.
+- RPM 429 with retry-after and refill recovery.
+- TPM reservation headers and reconciliation to reported usage.
+- 413 rollback, refunds on pre-dispatch rejection, key concurrency 429, and global 503 shedding. After the held requests finish, global in-flight drops back to 0.
+
+The compiled smoke test now authenticates the OpenAI SDK, checks that a wrong key gets 401, and checks the remaining-request headers on JSON and streaming responses.
+
+**Verification:** `pnpm test` (19 files, 277 tests), `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm build` and `pnpm test:smoke` pass on Node 26.7.0. Node 22 is not installed on this machine, so Node 22 remains unverified for this phase.
+
+**Limitations:**
+
+- Redis-backed limits and `rateLimit.failMode` are deferred; the store interface is synchronous and would need an asynchronous variant for Redis.
+- Upstream work from failed retry attempts is not charged separately.
+- Event-loop-lag shedding remains Phase 17 work.
+- Key revocation through reload is Phase 16 work.

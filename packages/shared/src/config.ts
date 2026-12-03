@@ -63,7 +63,8 @@ const keySchema = z
     hashEnv: envName,
     roles: z.array(z.enum(['client', 'bench', 'admin'])).nonempty(),
     allowedModels: z.array(id).nonempty(),
-    defaultPriority: prioritySchema.default('balanced'),
+    // Absent: fall back to selector.defaultPriority.
+    defaultPriority: prioritySchema.optional(),
     limits: z
       .object({ rpm: integer, tpm: integer, maxConcurrent: integer })
       .strict(),
@@ -106,6 +107,8 @@ export const gatewayConfigSchema = z
       .object({
         store: z.enum(['memory', 'redis']).default('memory'),
         failMode: z.enum(['open', 'closed']).default('open'),
+        // Output budget reserved when a request sets neither max_tokens nor max_completion_tokens.
+        defaultMaxTokens: integer.default(512),
       })
       .strict()
       .default({}),

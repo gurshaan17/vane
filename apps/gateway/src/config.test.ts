@@ -49,6 +49,16 @@ describe('configuration', () => {
     config.workers[0].apiKeyEnv = 'WORKER_TOKEN';
     expect(() => resolveSecrets(config, {})).toThrow('workers.0.apiKeyEnv');
   });
+  it('rejects two keys with the same hash, ignoring case', async () => {
+    const hash = 'ab'.repeat(32);
+    await expect(
+      loadConfig(deploymentPath, {
+        KEY_TEAM_A_SHA256: hash,
+        KEY_BENCH_SHA256: hash.toUpperCase(),
+        VLLM_API_KEY: 'x',
+      }),
+    ).rejects.toThrow('Duplicate API key hash at auth.keys.1.hashEnv');
+  });
   it.each([
     [
       'models.1.id',

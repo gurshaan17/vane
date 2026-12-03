@@ -16,14 +16,18 @@ import {
 } from './lifecycle.js';
 import { normalizeExtensions, validateChatBody } from './validation.js';
 import { createWorkerDispatch } from './dispatch.js';
-import { analyzeRequest } from './analyzer.js';
+import { analyzeRequest, maxOutputTokens } from './analyzer.js';
+import { Authenticator, requireRole, type Principal } from './auth.js';
+import { Admission, type RateLimitStore } from './ratelimit.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
     workerRegistry: import('./registry.js').WorkerRegistry;
+    admission: Admission;
   }
   interface FastifyRequest {
     lifecycle: RequestLifecycle | null;
+    principal: Principal | null;
   }
 }
 
@@ -49,9 +53,20 @@ export type ChatDispatch = (
 export interface AppOptions {
   dispatchChat?: ChatDispatch;
   onFinalize?: (result: FinalizedRequest) => void;
+  /** Override the in-memory quota store (tests inject a fake clock). */
+  rateLimitStore?: RateLimitStore;
 }
 
 export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
+  if (config.rateLimit.store !== 'memory')
+    throw new Error(
+      'rateLimit.store: only the memory store is implemented; Redis is deferred work',
+    );
+  const authenticator = new Authenticator(config.auth.keys);
+  const admission = new Admission(
+    config.limits.maxGlobalInFlight,
+    options.rateLimitStore,
+  );
   const app = Fastify({
     logger: { level: config.logging.level },
     bodyLimit: config.server.bodyLimitBytes,
@@ -78,6 +93,12 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
   // Do not silently discard excess headers before our count validation sees them.
   app.server.maxHeadersCount = 0;
   app.decorateRequest('lifecycle', null);
+  app.decorateRequest('principal', null);
+  app.decorate('admission', admission);
+  if (authenticator.open)
+    app.log.warn(
+      'auth.keys is empty: API authentication and per-key limits are disabled',
+    );
   app.addHook('onRequest', async (request, reply) => {
     reply.header('x-request-id', request.id);
     request.lifecycle = new RequestLifecycle(
@@ -100,6 +121,13 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
         'invalid_request',
         'Request headers exceed the configured limit',
       );
+    // Authenticate before the body is read, so rejected callers cost no parsing or upstream work.
+    const path = request.url.split('?', 1)[0];
+    const admin = path === '/admin' || path.startsWith('/admin/');
+    if (admin || path.startsWith('/v1/')) {
+      request.principal = authenticator.authenticate(request.headers);
+      if (admin) requireRole(request.principal, 'admin');
+    }
     // Header deadlines also cover clients that stall while uploading their body.
     request.lifecycle.shortenDeadline(
       normalizeExtensions({}, request.headers).timeoutMs,
@@ -112,12 +140,20 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     if (request.lifecycle) request.lifecycle.errorCode = failure.code;
     if (failure.statusCode >= 500)
       request.log.error({ code: failure.code }, 'request failed');
-    if (!reply.raw.headersSent)
+    if (!reply.raw.headersSent) {
+      reply.headers(failure.headers);
+      if (
+        (failure.statusCode === 429 || failure.statusCode === 503) &&
+        !reply.hasHeader('retry-after')
+      )
+        reply.header('retry-after', '1');
+      if (failure.statusCode === 401)
+        reply.header('www-authenticate', 'Bearer');
       reply
         .code(failure.statusCode)
         .header('x-request-id', request.id)
         .send(errorBody(failure, request.id));
-    else reply.raw.destroy();
+    } else reply.raw.destroy();
   });
   app.setNotFoundHandler((_request, reply) => {
     reply.send(new GatewayError(404, 'not_found', 'Route not found'));
@@ -140,12 +176,20 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     await workerDispatch.close();
   });
   app.get('/v1/models', async (request) =>
-    workerDispatch.listModels(request.lifecycle!.signal),
+    workerDispatch.listModels(
+      request.lifecycle!.signal,
+      request.principal!.keyId,
+    ),
   );
   const dispatch = options.dispatchChat ?? workerDispatch.chat;
   app.post('/v1/chat/completions', async (request, reply) => {
     const body = validateChatBody(request.body, config.server.maxMessages);
-    const extensions = normalizeExtensions(body, request.headers);
+    const principal = request.principal!;
+    const requested = normalizeExtensions(body, request.headers);
+    // Routing overrides are benchmark controls; other keys get configured routing.
+    const { routing, ...rest } = requested;
+    const extensions: RequestExtensions =
+      routing && principal.roles.has('bench') ? requested : rest;
     const lifecycle = request.lifecycle!;
     lifecycle.shortenDeadline(extensions.timeoutMs);
     lifecycle.signal.throwIfAborted();
@@ -158,12 +202,15 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     });
     const gatewayRequest: GatewayRequest = {
       id: request.id,
-      keyId: 'anonymous', // Authentication supplies key identity in Phase 14.
+      keyId: principal.keyId,
       endpoint: 'chat',
       body,
       model: body.model,
       stream,
-      priority: extensions.priority ?? config.selector.defaultPriority,
+      priority:
+        extensions.priority ??
+        principal.defaultPriority ??
+        config.selector.defaultPriority,
       taskHint: extensions.task,
       signal: lifecycle.signal,
       deadlineAt: lifecycle.deadlineAt,
@@ -186,6 +233,20 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
       latencyMs: 0,
     };
     lifecycle.streaming = gatewayRequest.stream;
+    // Admission: global shedding, key concurrency, then the request bucket.
+    const ticket = admission.admit(principal);
+    lifecycle.addFinalizer((result) =>
+      ticket.settle({
+        usedTokens: usedTokens(result.usage),
+        dispatched: lifecycle.decision?.workerId !== undefined,
+      }),
+    );
+    // Phase 15 inserts the cache lookup here; a hit returns before tokens are reserved.
+    ticket.reserveTokens(
+      analysis.estimatedPromptTokens +
+        (maxOutputTokens(body) || config.rateLimit.defaultMaxTokens),
+    );
+    reply.headers(ticket.headers());
     const result = await dispatch(
       gatewayRequest,
       extensions,
@@ -204,9 +265,27 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
       await proxyStream(result.body, reply, lifecycle, config, result.headers);
       return reply;
     }
+    const usage = (result.body as { usage?: unknown } | null)?.usage;
+    if (usage && typeof usage === 'object' && !Array.isArray(usage))
+      lifecycle.usage = usage as Record<string, unknown>;
     if (result.headers) reply.headers(result.headers);
     if (result.contentType) reply.type(result.contentType);
     return reply.code(result.statusCode).send(result.body);
   });
   return app;
+}
+
+function usedTokens(usage: Record<string, unknown> | undefined) {
+  if (!usage) return undefined;
+  const count = (value: unknown) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+      ? value
+      : undefined;
+  const total = count(usage.total_tokens);
+  if (total !== undefined) return total;
+  const prompt = count(usage.prompt_tokens);
+  const completion = count(usage.completion_tokens);
+  return prompt !== undefined && completion !== undefined
+    ? prompt + completion
+    : undefined;
 }

@@ -330,6 +330,8 @@ Streaming uses Server-Sent Events: each chunk is `data: <json>` followed by a bl
 - Only the SHA-256 hash of a key is stored. The incoming Authorization: Bearer <key> header is hashed and looked up in a map.
 - The gateway never forwards the client's Authorization header to workers. If a worker needs credentials, they come from the worker's own config entry (read from environment variables).
 - Admin endpoints require the admin role and should listen on a separate port or interface in any shared environment.
+- With no keys configured, the gateway runs open for local development: no authentication, no per-key limits, global shedding still applies, and a warning is logged at startup.
+- A key's defaultPriority is optional; when absent, selector.defaultPriority applies. Routing overrides from keys without the bench role are ignored.
 
 ### 7.3 Rate Limiter
 
@@ -695,6 +697,7 @@ limits:
 rateLimit:
   store: memory                            # memory | redis
   failMode: open                           # open | closed (only matters for redis)
+  defaultMaxTokens: 512                    # output budget reserved when max_tokens is absent
 
 cache:
   enabled: true

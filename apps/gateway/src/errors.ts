@@ -4,6 +4,7 @@ export class GatewayError extends Error {
     public readonly code: string,
     message: string,
     public readonly type = 'invalid_request_error',
+    public readonly headers: Readonly<Record<string, string>> = {},
   ) {
     super(message);
   }

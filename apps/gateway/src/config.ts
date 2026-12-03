@@ -31,15 +31,22 @@ export function resolveSecrets(
       );
     return value;
   };
+  const hashes = new Set<string>();
+  const keys = config.auth.keys.map((key, i) => {
+    const hash = required(
+      key.hashEnv,
+      `auth.keys.${i}.hashEnv`,
+      true,
+    ).toLowerCase();
+    // Two records with one hash would make key identity ambiguous.
+    if (hashes.has(hash))
+      throw new Error(`Duplicate API key hash at auth.keys.${i}.hashEnv`);
+    hashes.add(hash);
+    return { ...key, hash };
+  });
   return {
     ...config,
-    auth: {
-      ...config.auth,
-      keys: config.auth.keys.map((key, i) => ({
-        ...key,
-        hash: required(key.hashEnv, `auth.keys.${i}.hashEnv`, true),
-      })),
-    },
+    auth: { ...config.auth, keys },
     workers: config.workers.map((worker, i) => ({
       ...worker,
       ...(worker.apiKeyEnv

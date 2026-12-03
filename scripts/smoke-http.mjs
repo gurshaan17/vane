@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import console from 'node:console';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -95,14 +96,35 @@ try {
   config.server.port = gatewayPort;
   config.logging.level = 'silent';
   config.workers[0].baseUrl = `http://127.0.0.1:${workerPort}`;
+  const apiKey = 'local-smoke-only';
+  config.auth.keys = [
+    {
+      id: 'smoke',
+      name: 'Smoke test',
+      hashEnv: 'SMOKE_KEY_SHA256',
+      roles: ['client'],
+      allowedModels: ['*'],
+      limits: { rpm: 100, tpm: 100000, maxConcurrent: 4 },
+    },
+  ];
   const configPath = join(temporary, 'gateway.json');
   await writeFile(configPath, JSON.stringify(config));
   const gateway = start('apps/gateway/dist/server.js', {
     GATEWAY_CONFIG: configPath,
+    SMOKE_KEY_SHA256: createHash('sha256').update(apiKey).digest('hex'),
   });
   await ready(`http://127.0.0.1:${gatewayPort}/healthz`, gateway);
+  const unauthorized = new OpenAI({
+    apiKey: 'wrong-key',
+    baseURL: `http://127.0.0.1:${gatewayPort}/v1`,
+    maxRetries: 0,
+  });
+  await assert.rejects(unauthorized.models.list(), {
+    status: 401,
+    code: 'invalid_api_key',
+  });
   const client = new OpenAI({
-    apiKey: 'local-smoke-only',
+    apiKey,
     baseURL: `http://127.0.0.1:${gatewayPort}/v1`,
     maxRetries: 0,
   });
@@ -120,14 +142,22 @@ try {
   assert.equal(response.headers.get('x-request-id'), 'compiled-sdk-smoke');
   assert.equal(response.headers.get('x-gateway-worker'), 'mock-1');
   assert.equal(response.headers.get('x-gateway-routing'), 'least_in_flight');
+  assert.equal(response.headers.get('x-ratelimit-remaining-requests'), '99');
   let streamed = '';
   let usage;
-  const stream = await client.chat.completions.create({
-    model: 'mock-model',
-    messages: [{ role: 'user', content: 'Streaming 😀 smoke' }],
-    stream: true,
-    stream_options: { include_usage: true },
-  });
+  const { data: stream, response: streamResponse } =
+    await client.chat.completions
+      .create({
+        model: 'mock-model',
+        messages: [{ role: 'user', content: 'Streaming 😀 smoke' }],
+        stream: true,
+        stream_options: { include_usage: true },
+      })
+      .withResponse();
+  assert.equal(
+    streamResponse.headers.get('x-ratelimit-remaining-requests'),
+    '98',
+  );
   for await (const chunk of stream) {
     streamed += chunk.choices[0]?.delta.content ?? '';
     if (chunk.usage) usage = chunk.usage;
@@ -156,6 +186,7 @@ try {
   console.log(
     JSON.stringify({
       node: process.version,
+      authentication: 'passed',
       compiledChat: 'passed',
       compiledAuto: 'passed',
       compiledStreaming: 'passed',
