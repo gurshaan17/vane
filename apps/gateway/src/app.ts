@@ -19,11 +19,23 @@ import { createWorkerDispatch } from './dispatch.js';
 import { analyzeRequest, maxOutputTokens } from './analyzer.js';
 import { Authenticator, requireRole, type Principal } from './auth.js';
 import { Admission, type RateLimitStore } from './ratelimit.js';
+import {
+  MemoryCacheStore,
+  StreamCapture,
+  canonicalJson,
+  entryFromCompletion,
+  replayEvents,
+  reuseKey,
+  sha256,
+  type CacheStore,
+} from './cache.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
     workerRegistry: import('./registry.js').WorkerRegistry;
     admission: Admission;
+    responseCache: CacheStore;
+    coalescer: import('./coalescer.js').Coalescer<unknown, unknown>;
   }
   interface FastifyRequest {
     lifecycle: RequestLifecycle | null;
@@ -43,11 +55,15 @@ export type ChatDispatch = (
     },
   ) => void,
   onRanking?: (selection: ModelSelection) => void,
+  /** Present when the request may share an identical in-flight execution. */
+  reuse?: { coalesceKey?: string },
 ) => Promise<{
   statusCode: number;
   body: unknown;
   contentType?: string;
   headers?: Record<string, string>;
+  /** True when this caller joined another request's upstream execution. */
+  coalesced?: boolean;
 }>;
 
 export interface AppOptions {
@@ -55,6 +71,8 @@ export interface AppOptions {
   onFinalize?: (result: FinalizedRequest) => void;
   /** Override the in-memory quota store (tests inject a fake clock). */
   rateLimitStore?: RateLimitStore;
+  /** Override the response cache store (tests inject a fake clock). */
+  cacheStore?: CacheStore;
 }
 
 export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
@@ -62,7 +80,21 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     throw new Error(
       'rateLimit.store: only the memory store is implemented; Redis is deferred work',
     );
+  if (config.cache.store !== 'memory')
+    throw new Error(
+      'cache.store: only the memory store is implemented; Redis is deferred work',
+    );
   const authenticator = new Authenticator(config.auth.keys);
+  const cache =
+    options.cacheStore ??
+    new MemoryCacheStore({
+      maxEntries: config.cache.maxEntries,
+      maxEntryBytes: config.cache.maxEntryBytes,
+      maxTotalBytes: config.cache.maxTotalBytes,
+      ttlMs: config.cache.ttlSeconds * 1000,
+    });
+  // Entries are tied to the model catalogue they were produced under.
+  const cacheRevision = sha256(canonicalJson(config.models)).slice(0, 16);
   const admission = new Admission(
     config.limits.maxGlobalInFlight,
     options.rateLimitStore,
@@ -162,6 +194,14 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
 
   const workerDispatch = createWorkerDispatch(config);
   app.decorate('workerRegistry', workerDispatch.registry);
+  app.decorate('responseCache', cache);
+  app.decorate(
+    'coalescer',
+    workerDispatch.coalescer as import('./coalescer.js').Coalescer<
+      unknown,
+      unknown
+    >,
+  );
   app.addHook('onReady', async () => {
     await workerDispatch.registry.start();
   });
@@ -233,6 +273,21 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
       latencyMs: 0,
     };
     lifecycle.streaming = gatewayRequest.stream;
+    const reuse = reuseKey({
+      endpoint: 'chat',
+      keyId: principal.keyId,
+      priority: gatewayRequest.priority,
+      task: extensions.task,
+      body,
+      bypass: extensions.cache === 'bypass',
+      routingOverride: extensions.routing !== undefined,
+      requireDeterministic: config.cache.requireDeterministic,
+      revision: cacheRevision,
+    });
+    const key = 'key' in reuse ? reuse.key : undefined;
+    const cacheKey = config.cache.enabled ? key : undefined;
+    lifecycle.decision.cache = cacheKey ? 'miss' : 'bypass';
+    reply.header('x-gateway-cache', lifecycle.decision.cache);
     // Admission: global shedding, key concurrency, then the request bucket.
     const ticket = admission.admit(principal);
     lifecycle.addFinalizer((result) =>
@@ -241,7 +296,35 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
         dispatched: lifecycle.decision?.workerId !== undefined,
       }),
     );
-    // Phase 15 inserts the cache lookup here; a hit returns before tokens are reserved.
+    // A hit returns before tokens are reserved: it spends one request and no tokens.
+    const hit = cacheKey ? cache.get(cacheKey) : undefined;
+    if (hit && workerDispatch.authorizeCached(gatewayRequest, hit.model)) {
+      const replay = stream
+        ? config.cache.replayStreaming
+          ? replayEvents(hit, includeUsage(body))
+          : undefined
+        : [];
+      if (replay) {
+        Object.assign(lifecycle.decision, {
+          cache: 'hit',
+          modelSelected: hit.model,
+        });
+        if (hit.usage) lifecycle.usage = hit.usage;
+        ticket.observeTokens();
+        reply.headers({
+          ...ticket.headers(),
+          'x-gateway-cache': 'hit',
+          'x-gateway-model': hit.model,
+          'x-gateway-attempts': '0',
+          'x-gateway-fallback': 'false',
+        });
+        if (stream) {
+          await proxyStream(Readable.from(replay), reply, lifecycle, config);
+          return reply;
+        }
+        return reply.type('application/json').send(hit.body);
+      }
+    }
     ticket.reserveTokens(
       analysis.estimatedPromptTokens +
         (maxOutputTokens(body) || config.rateLimit.defaultMaxTokens),
@@ -259,20 +342,49 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
         lifecycle.addFinalizer(callback);
       },
       (selection) => Object.assign(lifecycle.decision!, selection),
+      key ? { coalesceKey: key } : undefined,
     );
     lifecycle.signal.throwIfAborted();
+    if (result.coalesced) lifecycle.decision.coalesced = true;
+    const modelUsed = result.headers?.['x-gateway-model'];
     if (gatewayRequest.stream && result.body instanceof Readable) {
-      await proxyStream(result.body, reply, lifecycle, config, result.headers);
+      const capture =
+        cacheKey && modelUsed
+          ? new StreamCapture(config.cache.maxEntryBytes * 4)
+          : undefined;
+      const completed = await proxyStream(
+        result.body,
+        reply,
+        lifecycle,
+        config,
+        result.headers,
+        capture && ((data) => capture.push(data)),
+      );
+      // Only a stream that ended with [DONE] after every byte reached the client is stored.
+      const entry = completed && capture?.toEntry(modelUsed!);
+      if (entry) cache.set(cacheKey!, entry);
       return reply;
     }
     const usage = (result.body as { usage?: unknown } | null)?.usage;
     if (usage && typeof usage === 'object' && !Array.isArray(usage))
       lifecycle.usage = usage as Record<string, unknown>;
+    if (cacheKey && modelUsed && result.statusCode === 200) {
+      // Coalesced callers share one body; the first to arrive stores it.
+      const entry = cache.get(cacheKey)
+        ? undefined
+        : entryFromCompletion(result.body, modelUsed);
+      if (entry) cache.set(cacheKey, entry);
+    }
     if (result.headers) reply.headers(result.headers);
     if (result.contentType) reply.type(result.contentType);
     return reply.code(result.statusCode).send(result.body);
   });
   return app;
+}
+
+function includeUsage(body: Record<string, unknown>) {
+  const options = body.stream_options as { include_usage?: unknown } | null;
+  return options?.include_usage === true;
 }
 
 function usedTokens(usage: Record<string, unknown> | undefined) {

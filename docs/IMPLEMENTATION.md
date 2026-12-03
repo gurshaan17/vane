@@ -1,6 +1,6 @@
 # Inference Gateway implementation plan
 
-Status: execution in progress; **Phases 1–14 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
+Status: execution in progress; **Phases 1–15 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
 
 This plan divides the specification into small deliverables that can be reviewed and verified independently. A phase is complete only when its exit checks pass. Phases 1–5 deliver the usable P0 path. Keep later functionality out of earlier phases unless required to make that phase work.
 
@@ -8,7 +8,7 @@ This plan divides the specification into small deliverables that can be reviewed
 
 Present: pnpm workspace, strict TypeScript base configuration, shared chat interfaces, a JSON/SSE gateway proxy, a reproducible mock worker, example configuration and a lockfile.
 
-Phases 1–14 deliver the compiled workspace, schema-derived configuration, HTTP request lifecycle, JSON and SSE proxying, mock workers, health probes, baseline routing, bounded retries, circuit breakers, dispatch queue, task analysis, automatic model selection, API-key authentication and admission control. Readiness requires an eligible worker serving a configured model. Caching, the admin plane and adaptive routing are pending.
+Phases 1–15 deliver the compiled workspace, schema-derived configuration, HTTP request lifecycle, JSON and SSE proxying, mock workers, health probes, baseline routing, bounded retries, circuit breakers, dispatch queue, task analysis, automatic model selection, API-key authentication, admission control, the exact response cache and request coalescing. Readiness requires an eligible worker serving a configured model. The admin plane and adaptive routing are pending.
 
 ## Execution rules
 
@@ -229,6 +229,8 @@ These clarify implementation ambiguities; changes to public behavior should be r
 **Exit:** unauthorized calls do not reach workers; token refunds and rejection rollback are correct; cache hits will consume requests but no tokens.
 
 ## Phase 15 — Exact cache and coalescing
+
+**Status:** complete. See the Phase 15 completion record below.
 
 **Depends on:** 5, 13–14. **Spec:** sections 7.4, 7.7.
 
@@ -529,3 +531,49 @@ The compiled smoke test now authenticates the OpenAI SDK, checks that a wrong ke
 - Upstream work from failed retry attempts is not charged separately.
 - Event-loop-lag shedding remains Phase 17 work.
 - Key revocation through reload is Phase 16 work.
+
+### Phase 15 completion
+
+Recorded by the commit containing this entry.
+
+**Reuse key.** `cache.ts` derives one SHA-256 key from canonical JSON (keys sorted recursively) of: schema version, endpoint, key ID namespace, a model-catalogue revision, effective priority, task hint, and the complete request body minus `gateway`, `stream` and `stream_options`. Unknown OpenAI fields stay in the key, so a new output-affecting parameter cannot produce a collision. Streaming and JSON requests share entries. Values that canonical JSON cannot represent bypass reuse.
+
+**Eligibility.** A request bypasses reuse when it sends `x-gateway-cache: bypass` (header or body), uses a bench routing override, defines tools or functions or carries tool messages, asks for `n > 1`, or (with `requireDeterministic`) has neither `temperature: 0` nor an integer `seed`. Temperature 0 and a seed are an eligibility policy, not a guarantee that different backends produce identical output. Every chat response carries `x-gateway-cache: hit | miss | bypass`, and the decision records the same value.
+
+**Store.** `MemoryCacheStore` is a synchronous LRU bounded by `maxEntries` and the new `cache.maxTotalBytes` (64 MiB default, validated to be at least `maxEntryBytes`), with a fixed TTL on a monotonic clock. Entries above `maxEntryBytes` are refused. Startup refuses `cache.store: redis`, as it does for rate limits.
+
+**What is stored.** Only HTTP 200 completions whose every choice finished with `stop` or `length`. Errors, `tool_calls`, `content_filter` and unfinished choices are not stored. A streaming miss is captured while it is forwarded and stored only after it ended with `[DONE]` and every byte reached the client; truncated, interrupted or cancelled streams are discarded. Stream reconstruction accepts one text choice; tool deltas, extra choices, logprobs or malformed chunks abandon capture.
+
+**Hits.** The lookup sits after admission and before the token reservation, so a hit costs one request and no tokens; it now still reports `x-ratelimit-remaining-tokens`. Before serving, current policy is re-applied: an explicit model re-runs its permission and compatibility checks (returning the same 403/404/422 a miss would), and an `auto` hit is served only if the cached model is still permitted and compatible for the key, otherwise it falls through to a normal miss. A hit returns `x-gateway-model`, `x-gateway-attempts: 0` and no worker header. Streaming clients get a synthesized SSE replay (role chunk, content chunk, finish chunk, a usage chunk when `include_usage` was requested, then `[DONE]`), written through the normal stream proxy. An entry that cannot be replayed losslessly, or that lacks usage the client asked for, is treated as a miss.
+
+**Coalescing.** `coalescer.ts` shares one upstream execution between identical non-streaming requests that are eligible for reuse. The key is the reuse key plus the top-ranked resolved model and routing strategy. It also runs when `cache.enabled` is false; it is controlled separately by the new `coalescer.enabled` (default true). The shared execution has its own abort controller and a lifetime bounded by the starting request's deadline; later followers never extend it. Waiters are reference counted: a waiter that disconnects or reaches its own deadline leaves alone, and the upstream call is aborted only when the last waiter is gone. The execution releases its worker lease itself when the upstream call ends, independent of any client. Route details are published to every waiter, including late joiners. Each caller keeps its own decision record (`coalesced: true` for followers) and is charged its own logical token usage. Gateway shutdown aborts shared executions with 503.
+
+**Tests:**
+
+- Canonical key ordering, transport-field exclusion, distinct keys for every output-affecting field, namespace and policy input, and all eligibility rules.
+- Completion storability, replay round trip through the SSE inspector, lossy-replay refusal and stream reconstruction failures.
+- LRU eviction by count and bytes, oversized entries, byte accounting on replacement and TTL expiry.
+- Coalescer sharing, late route publication, leader departure, last-waiter abort, failure delivery, the deadline bound under fake timers, listener cleanup and pre-aborted waiters.
+
+HTTP and dispatch integration tests cover:
+
+- Hits that skip dispatch, with the expected headers and decision.
+- Seven parameter, priority, task and key variants that each miss and then hit independently.
+- Six bypass cases, and failures that are never stored.
+- Hit accounting: one request, no tokens.
+- Cache disabled.
+- Streaming store and replay with usage, JSON-to-stream and stream-to-JSON reuse, truncated and tool streams never stored, usage-less entries missing for `include_usage` clients, and `replayStreaming: false`.
+- Three concurrent requests sharing one upstream call.
+- Coalescing with the cache disabled, with streaming and bypass excluded.
+- Cancellation at the dispatch level: leader cancellation with the follower still served, last-waiter abort reaching the worker with capacity released and the breaker still closed, follower deadline expiry, the shared deadline bound, and shutdown.
+
+**Verification:** `pnpm test` (22 files, 314 tests), `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm build` and `pnpm test:smoke` pass on Node 26.7.0. Node 22 is not installed on this machine, so Node 22 remains unverified for this phase.
+
+**Limitations:**
+
+- Redis cache storage is deferred; like the rate-limit store, the interface is synchronous.
+- The catalogue revision changes the key when models change, but entries are not invalidated on key-permission changes beyond the re-check at hit time. Explicit invalidation on reload is Phase 16 work.
+- Streaming followers (a replay buffer) and embedding micro-batching are not implemented.
+- If every waiter leaves a shared execution, its result is discarded and not stored.
+- The gateway does not inject `stream_options.include_usage` upstream, so streamed entries carry usage only when the original client asked for it.
+- Cache and coalescing metrics arrive with Phase 17.

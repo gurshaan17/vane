@@ -148,6 +148,17 @@ export class AdmissionTicket {
     return headers;
   }
 
+  /** Report the token balance without reserving anything (cache hits). */
+  observeTokens() {
+    const limits = this.principal.limits;
+    if (this.closed || !limits) return;
+    this.remainingTokens = this.owner.store.take(
+      `${this.principal.keyId}:tpm`,
+      { capacity: limits.tpm },
+      0,
+    ).remaining;
+  }
+
   /** Reserve estimated tokens. Call only after a cache miss. */
   reserveTokens(estimate: number) {
     const limits = this.principal.limits;

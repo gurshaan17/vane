@@ -16,6 +16,9 @@ export class SSEInspector {
   dataSeen = false;
   tokenSeen = false;
 
+  /** Optional observer for every event's data payload, e.g. cache capture. */
+  constructor(private readonly onData?: (data: string) => void) {}
+
   push(chunk: Buffer) {
     this.pending += this.decoder.write(chunk);
     let boundary: RegExpExecArray | null;
@@ -31,6 +34,7 @@ export class SSEInspector {
         .join('\n');
       if (!data) continue;
       this.dataSeen = true;
+      this.onData?.(data);
       if (data.trim() === '[DONE]') this.done = true;
       else if (!this.tokenSeen || data.includes('"usage"')) {
         try {
@@ -74,8 +78,9 @@ export async function proxyStream(
   lifecycle: RequestLifecycle,
   config: ResolvedConfig,
   headers?: Record<string, string>,
-) {
-  const inspector = new SSEInspector();
+  onData?: (data: string) => void,
+): Promise<boolean> {
+  const inspector = new SSEInspector(onData);
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   let heartbeat: NodeJS.Timeout | undefined;
@@ -152,6 +157,7 @@ export async function proxyStream(
     }
     if (!inspector.done) throw new UpstreamError('stream', false);
     reply.raw.end();
+    return true;
   } catch (error) {
     const cause = controller.signal.aborted ? controller.signal.reason : error;
     const failure = normalizeError(
@@ -169,6 +175,7 @@ export async function proxyStream(
         `event: error\ndata: ${JSON.stringify(errorBody(failure, String(reply.getHeader('x-request-id') ?? '')))}\n\n`,
       );
     }
+    return false;
   } finally {
     clearTimeout(timer);
     clearInterval(heartbeat);

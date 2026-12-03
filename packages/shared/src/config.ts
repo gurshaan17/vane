@@ -119,8 +119,17 @@ export const gatewayConfigSchema = z
         ttlSeconds: integer.default(600),
         maxEntries: integer.default(5000),
         maxEntryBytes: integer.default(262144),
+        // Total LRU budget across all entries, measured as serialized entry bytes.
+        maxTotalBytes: integer.default(67108864),
         requireDeterministic: z.boolean().default(true),
         replayStreaming: z.boolean().default(true),
+      })
+      .strict()
+      .default({}),
+    coalescer: z
+      .object({
+        // Share one upstream call between identical in-flight non-streaming requests.
+        enabled: z.boolean().default(true),
       })
       .strict()
       .default({}),
@@ -286,6 +295,8 @@ export const gatewayConfigSchema = z
       issue(['server', 'adminPort'], 'Must differ from public port');
     if (config.resilience.breaker.maxOpenMs < config.resilience.breaker.openMs)
       issue(['resilience', 'breaker', 'maxOpenMs'], 'Must be at least openMs');
+    if (config.cache.maxTotalBytes < config.cache.maxEntryBytes)
+      issue(['cache', 'maxTotalBytes'], 'Must be at least maxEntryBytes');
   });
 export type ModelSpec = z.infer<typeof modelSpecSchema>;
 export type WorkerConfig = z.infer<typeof workerConfigSchema>;

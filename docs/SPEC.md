@@ -705,8 +705,12 @@ cache:
   ttlSeconds: 600
   maxEntries: 5000
   maxEntryBytes: 262144
+  maxTotalBytes: 67108864                  # LRU byte budget across all entries
   requireDeterministic: true
   replayStreaming: true
+
+coalescer:
+  enabled: true                            # share identical in-flight non-streaming calls
 
 selector:
   defaultPriority: balanced

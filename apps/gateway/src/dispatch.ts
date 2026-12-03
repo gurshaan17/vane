@@ -16,6 +16,12 @@ import { RetryBudget, backoff, waitForRetry } from './retry.js';
 import type { ChatDispatch } from './app.js';
 import type { ChatBody } from './validation.js';
 import type { FinalizedRequest } from './lifecycle.js';
+import { Coalescer } from './coalescer.js';
+import { sha256 } from './cache.js';
+
+type DispatchResult = Awaited<ReturnType<ChatDispatch>>;
+type OnDispatch = Parameters<ChatDispatch>[3];
+type Route = NonNullable<Parameters<NonNullable<OnDispatch>>[1]>;
 
 function generationSample(result: FinalizedRequest, startedAt: number) {
   const tokens = result.usage?.completion_tokens;
@@ -56,6 +62,9 @@ export function createWorkerDispatch(config: ResolvedConfig) {
   const budget = new RetryBudget(config.resilience.retryBudget);
   const models = new ModelRegistry(config.models, config.auth.keys);
   const selector = new ModelSelector(models, config.selector);
+  const coalescer = new Coalescer<DispatchResult, Route>(
+    () => new UpstreamError('timeout', false),
+  );
 
   function overloaded(ctx: RouteContext) {
     const saturated = router
@@ -115,6 +124,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
     traceparent,
     onDispatch,
     onRanking,
+    reuse,
   ) => {
     const analysis =
       request.analysis ??
@@ -157,6 +167,39 @@ export function createWorkerDispatch(config: ResolvedConfig) {
       ];
     }
     const strategy = baselineStrategy(extensions.routing ?? defaultStrategy);
+    if (reuse?.coalesceKey && !request.stream && config.coalescer.enabled) {
+      // The shared execution is keyed by the reuse key, the resolved model and routing policy.
+      const key = sha256(`${reuse.coalesceKey}\n${ranking[0]}\n${strategy}`);
+      const { value, coalesced } = await coalescer.run(
+        key,
+        request.signal,
+        request.deadlineAt,
+        // The shared execution releases its worker lease itself, independent of any client.
+        ({ signal, publish }) =>
+          execute(
+            { ...request, signal },
+            ranking,
+            strategy,
+            traceparent,
+            undefined,
+            publish,
+          ),
+        (route) => onDispatch?.(() => {}, route),
+      );
+      return { ...value, coalesced };
+    }
+    return execute(request, ranking, strategy, traceparent, onDispatch);
+  };
+
+  async function execute(
+    request: GatewayRequest,
+    ranking: string[],
+    strategy: BaselineStrategy,
+    traceparent: string | undefined,
+    onDispatch: OnDispatch,
+    onRoute?: (route: Route) => void,
+  ): Promise<DispatchResult> {
+    const triedWorkerIds = new Set<string>();
     budget.recordRequest();
     let rank = 0;
     const context = (model: string, attempt: number): RouteContext => ({
@@ -204,6 +247,14 @@ export function createWorkerDispatch(config: ResolvedConfig) {
       triedWorkerIds.add(entry.config.id);
       const { config: worker, adapter } = entry;
       const startedAt = Date.now();
+      const route: Route = {
+        strategy,
+        workerId: worker.id,
+        modelSelected: model,
+        attempts: attempt,
+        modelFallback: rank > 0,
+      };
+      onRoute?.(route);
       onDispatch?.(
         (result) =>
           release({
@@ -217,13 +268,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
             ttftMs: result.ttftMs,
             generation: generationSample(result, startedAt),
           }),
-        {
-          strategy,
-          workerId: worker.id,
-          modelSelected: model,
-          attempts: attempt,
-          modelFallback: rank > 0,
-        },
+        route,
       );
       let response;
       try {
@@ -293,7 +338,42 @@ export function createWorkerDispatch(config: ResolvedConfig) {
       };
     }
     throw lastError;
-  };
+  }
+
+  /**
+   * A cached answer is served only if current policy would still produce it:
+   * explicit requests re-run their permission and compatibility checks (and
+   * surface the same errors a miss would); auto requires the cached model to be
+   * permitted and compatible for this key now.
+   */
+  function authorizeCached(request: GatewayRequest, model: string) {
+    const analysis =
+      request.analysis ??
+      analyzeRequest({
+        body: request.body,
+        endpoint: request.endpoint,
+        stream: request.stream,
+        hint: request.taskHint,
+      });
+    const outputLimit = maxOutputTokens(request.body);
+    if (request.model !== 'auto')
+      return (
+        models.resolveExplicit(
+          request.model,
+          request.keyId,
+          analysis,
+          outputLimit,
+        ).id === model
+      );
+    try {
+      return (
+        models.resolveExplicit(model, request.keyId, analysis, outputLimit)
+          .id === model
+      );
+    } catch {
+      return false;
+    }
+  }
 
   async function listModels(signal: AbortSignal, keyId: string) {
     signal.throwIfAborted();
@@ -322,8 +402,18 @@ export function createWorkerDispatch(config: ResolvedConfig) {
     chat,
     listModels,
     registry,
+    coalescer,
+    authorizeCached,
     close: () => {
       unsubscribe();
+      coalescer.close(
+        new GatewayError(
+          503,
+          'no_healthy_worker',
+          'Gateway is shutting down',
+          'server_error',
+        ),
+      );
       queue.stop();
       return registry.close();
     },
