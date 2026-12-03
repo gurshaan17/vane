@@ -177,6 +177,7 @@ export class AdmissionTicket {
     }
     const headers = this.headers();
     this.rollback();
+    this.owner.onReject?.('tokens');
     if (result.retryAfterMs === Infinity)
       throw new GatewayError(
         413,
@@ -241,8 +242,20 @@ export class AdmissionTicket {
   }
 }
 
+export type AdmissionLimit =
+  | 'requests'
+  | 'tokens'
+  | 'concurrency'
+  | 'global'
+  | 'event_loop';
+
 export class Admission {
   private global = 0;
+
+  /** Returns true while the event loop is overloaded and new work should be shed. */
+  shed?: () => boolean;
+  /** Observes every admission rejection, for metrics. */
+  onReject?: (limit: AdmissionLimit) => void;
 
   constructor(
     /** Mutable: a configuration reload can raise or lower the cap. */
@@ -261,7 +274,18 @@ export class Admission {
 
   /** Check global shedding, then key concurrency, then the request bucket. */
   admit(principal: Principal): AdmissionTicket {
-    if (this.global >= this.maxGlobalInFlight)
+    if (this.shed?.()) {
+      this.onReject?.('event_loop');
+      throw new GatewayError(
+        503,
+        'gateway_overloaded',
+        'Gateway event loop is overloaded',
+        'server_error',
+        { 'retry-after': '1' },
+      );
+    }
+    if (this.global >= this.maxGlobalInFlight) {
+      this.onReject?.('global');
       throw new GatewayError(
         503,
         'gateway_overloaded',
@@ -269,13 +293,16 @@ export class Admission {
         'server_error',
         { 'retry-after': '1' },
       );
+    }
     const limits = principal.limits;
     if (!limits) {
       this.global++;
       return new AdmissionTicket(this, principal, false, false);
     }
-    if (!this.store.acquire(principal.keyId, limits.maxConcurrent))
+    if (!this.store.acquire(principal.keyId, limits.maxConcurrent)) {
+      this.onReject?.('concurrency');
       throw limited('Concurrent request limit exceeded', 1000, {});
+    }
     const requests = this.store.take(
       `${principal.keyId}:rpm`,
       { capacity: limits.rpm },
@@ -283,6 +310,7 @@ export class Admission {
     );
     if (!requests.ok) {
       this.store.release(principal.keyId);
+      this.onReject?.('requests');
       throw limited('Request rate limit exceeded', requests.retryAfterMs, {
         'x-ratelimit-remaining-requests': String(requests.remaining),
       });

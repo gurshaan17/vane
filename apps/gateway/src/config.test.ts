@@ -23,6 +23,21 @@ describe('configuration', () => {
     expect(config.server.defaultTimeoutMs).toBe(120000);
     expect(config.selector.weights.balanced.quality).toBe(0.4);
   });
+  it('loads the Docker Compose configuration', async () => {
+    const config = await loadConfig(
+      fileURLToPath(
+        new URL('../../../config/gateway.compose.yaml', import.meta.url),
+      ),
+      {},
+    );
+    expect(config.workers.map((worker) => worker.baseUrl)).toEqual([
+      'http://mock-fast:8081',
+      'http://mock-slow:8081',
+      'http://mock-flaky:8081',
+    ]);
+    expect(config.server.adminHost).toBe('0.0.0.0');
+    expect(config.observability.otlpEndpoint).toBe('http://jaeger:4318');
+  });
   it('loads deployment with environment secrets and redacts all resolved values', async () => {
     const env = {
       KEY_TEAM_A_SHA256: 'a'.repeat(64),

@@ -207,3 +207,20 @@ One process-wide budget per gateway dispatch instance limits retries over `resil
 Each worker has an independent breaker, fed by the same release outcome that updates in-flight counts. It opens after `resilience.breaker.consecutiveFailures` consecutive failures (default 5) or an error rate of at least `resilience.breaker.errorRate` (default 0.5) over at least `minRequests` (default 20) outcomes within `windowMs` (default 30000). Upstream 4xx and client cancellations do not count as failures; cancellations also release half-open trial seats without recording an outcome.
 
 Open workers receive no traffic for `openMs` (default 10000). Repeated trips double that window up to `maxOpenMs` (default 60000), and a successful recovery resets it. Once the window expires, the breaker becomes half-open and admits at most `halfOpenMax` trials at a time (default 2). Two consecutive trial successes close it; any failure reopens it and ignores outcomes from trials that overlapped the reopen. Probe health stays independent: a breaker never changes worker health, and routing excludes a worker when either health or the breaker refuses it.
+
+## Observability and operations
+
+- **Metrics:** Prometheus text at `GET /metrics` on the admin listener (`server.adminPort`, bound to `server.adminHost`, default `127.0.0.1`). It needs an admin key unless the gateway runs open. Labels are bounded: no request IDs, key IDs or request text, and unknown model names are reported as `other`.
+- **Traces:** set `observability.otlpEndpoint` to an OTLP/HTTP collector base URL (for example `http://localhost:4318`). Each API request gets a root span with `auth`, `ratelimit`, `cache`, `analyze`, `select_model`, `route` and one `upstream` span per attempt. Inbound `traceparent` is continued and propagated to workers.
+- **Logs:** one structured JSON line per request (`request finalized`) carrying the decision record. Bodies are logged only when `logging.logBodies` is true.
+- **Load shedding:** when event-loop delay p99 exceeds `limits.maxEventLoopLagMs`, new requests get 503 `gateway_overloaded` until it falls below half the threshold.
+- **Shutdown:** SIGTERM or SIGINT turns `/readyz` unready and closes the public listener to new connections. In-flight requests get `server.shutdownGraceMs` to finish. After that, streams receive an SSE error event and other requests a 503 `shutting_down`. Pools close and buffered spans are flushed before the process exits.
+
+### Local stack (Docker Compose)
+
+```sh
+docker compose up --build            # gateway, three mock workers, Prometheus, Grafana, Jaeger
+docker compose --profile redis up    # also start the optional Redis
+```
+
+The gateway listens on `http://localhost:8080`, the admin plane on `http://127.0.0.1:8082`, Grafana (with a provisioned gateway dashboard) on `http://127.0.0.1:3000`, Prometheus on `:9090` and Jaeger on `:16686`. The stack uses `config/gateway.compose.yaml`, which runs open (no API keys) for local use only.

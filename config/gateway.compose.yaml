@@ -1,0 +1,33 @@
+# Docker Compose stack (see docker-compose.yml). Local development only:
+# no auth.keys means the API and the admin listener are unauthenticated, and the
+# admin listener (metrics, stats) binds to all interfaces inside the container
+# network so Prometheus can scrape it. Compose publishes it on 127.0.0.1 only.
+server:
+  port: 8080
+  adminPort: 8082
+  adminHost: 0.0.0.0
+observability:
+  otlpEndpoint: http://jaeger:4318
+models:
+  - id: mock-model
+    capabilities: [chat, streaming]
+    contextWindow: 8192
+    qualitySource: placeholder
+    quality: { chat: 0.5 }
+    baseline: { ttftMs: 50, tokensPerSec: 100 }
+workers:
+  - id: mock-fast
+    backend: mock
+    baseUrl: http://mock-fast:8081
+    models: { mock-model: mock-model }
+    maxConcurrency: 16
+  - id: mock-slow
+    backend: mock
+    baseUrl: http://mock-slow:8081
+    models: { mock-model: mock-model }
+    maxConcurrency: 16
+  - id: mock-flaky
+    backend: mock
+    baseUrl: http://mock-flaky:8081
+    models: { mock-model: mock-model }
+    maxConcurrency: 16

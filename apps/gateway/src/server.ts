@@ -10,16 +10,26 @@ const configPath = process.env.GATEWAY_CONFIG
 const config = await loadConfig(configPath);
 const app = createApp(config, { loadConfig: () => loadConfig(configPath) });
 const admin = createAdminApp(app.runtime);
+
+// Crash policy: log and exit; the container restart policy brings the process back.
+for (const event of ['uncaughtException', 'unhandledRejection'] as const)
+  process.on(event, (error: unknown) => {
+    app.log.fatal({ err: error }, `${event}: exiting`);
+    process.exit(1);
+  });
+
 let closing = false;
-const shutdown = () => {
+const shutdown = (signal: NodeJS.Signals) => {
   if (closing) return;
   closing = true;
   process.off('SIGHUP', reload);
+  app.log.info({ signal }, 'shutdown requested');
   void (async () => {
+    // Drain the public listener first; the admin plane stays up for scraping until then.
+    await app.shutdown();
     await admin.close();
-    await app.close();
   })().catch((error: unknown) => {
-    app.log.error(error, 'Gateway shutdown failed');
+    app.log.error({ err: error }, 'Gateway shutdown failed');
     process.exitCode = 1;
   });
 };

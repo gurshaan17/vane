@@ -1,0 +1,10 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+scrape_configs:
+  - job_name: gateway
+    metrics_path: /metrics
+    # The admin listener. With auth.keys configured, add:
+    #   authorization: { credentials_file: /etc/prometheus/admin-key }
+    static_configs:
+      - targets: ['gateway:8082']

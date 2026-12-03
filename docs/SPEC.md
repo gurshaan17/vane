@@ -580,20 +580,23 @@ Metrics (Prometheus, via prom-client). Never use request id or user text as a la
 | gateway_retries_total | counter | reason |
 | gateway_failovers_total | counter | kind (worker, model) |
 | gateway_stream_interrupted_total | counter | worker |
-| gateway_rate_limited_total | counter | limit (requests, tokens, concurrency) |
+| gateway_rate_limited_total | counter | limit (requests, tokens, concurrency, global, event_loop) |
 | gateway_cache_events_total | counter | result (hit, miss, bypass, store) |
 | gateway_coalesced_requests_total | counter | none |
 | gateway_queue_depth | gauge | model |
 | gateway_queue_wait_seconds | histogram | model |
 | gateway_model_selection_total | counter | task, priority, model |
 | gateway_tokens_total | counter | direction (prompt, completion), model |
+| gateway_event_loop_delay_seconds | gauge | none (p99 over the last 500 ms interval; the shedding signal) |
 | nodejs_eventloop_lag_seconds and default process metrics | gauge and histogram | none |
+
+Metrics are served at /metrics on the admin listener. Model labels outside the configured catalogue are reported as other, and request-level labels default to none when a request was rejected before that field was known. gateway_tokens_total counts physical upstream tokens, so cache hits and coalesced followers are not counted again. The ratelimit overhead stage is observed up to twice per request: once for admission and once for the token reservation.
 
 Event loop lag is the most important health signal of the gateway itself, because the gateway is a single Node process.
 
 Tracing (OpenTelemetry). One root span per request, with child spans auth, ratelimit, cache, analyze, select_model, route, and one upstream span per attempt carrying worker.id, model, retry.attempt and ttft_ms. Propagate traceparent to workers.
 
-Logs (pino JSON). One structured line per request containing the decision record. Prompt and response bodies are never logged unless logging.logBodies is explicitly enabled.
+Logs (pino JSON). One structured line per request containing the decision record. Fastify's per-request incoming/completed lines are disabled. Requests rejected before analysis (authentication, schema, admission) still get a decision record, with route, status, error code and configuration version but no task or model. Prompt and response bodies are never logged unless logging.logBodies is explicitly enabled.
 
 Decision records. The last observability.decisionBuffer (default 1000) records are kept in a ring buffer and served by the admin API. They are the main debugging tool for why did this request go there.
 

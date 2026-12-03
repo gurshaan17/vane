@@ -29,6 +29,16 @@ export class DispatchQueue {
     private readonly queueTimeoutMs: number,
   ) {}
 
+  /** Waiting requests per model, for the queue-depth gauge. */
+  depths() {
+    return new Map(
+      [...this.channels].map(([model, channel]) => [
+        model,
+        channel.tickets.length,
+      ]),
+    );
+  }
+
   isFull(model: string) {
     return (this.channels.get(model)?.tickets.length ?? 0) >= this.maxQueue;
   }

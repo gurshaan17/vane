@@ -40,6 +40,16 @@ export class RequestLifecycle {
   generation?: FinalizedRequest['generation'];
   decision?: DecisionRecord;
   streaming = false;
+  /**
+   * Set for API routes. Every API request then finalizes with a decision
+   * record, including ones rejected before analysis (authentication, schema,
+   * admission).
+   */
+  route?: string;
+  keyId?: string;
+  configVersion?: number;
+  /** Extra fields for the one structured log line, e.g. bodies when logBodies is on. */
+  logFields?: Record<string, unknown>;
   private done = false;
   private result?: FinalizedRequest;
   private finalizers: Array<(result: FinalizedRequest) => void> = [];
@@ -90,6 +100,17 @@ export class RequestLifecycle {
     this.timer.unref();
   }
 
+  /**
+   * Abort the request with a specific error, e.g. at forced shutdown. The
+   * normal handlers turn the abort into an error response or an SSE error
+   * event, and finalization follows when the response ends.
+   */
+  terminate(error: GatewayError) {
+    if (this.done || this.signal.aborted) return;
+    this.errorCode = error.code;
+    this.controller.abort(error);
+  }
+
   private cancel(outcome: 'cancelled' | 'timeout') {
     if (this.done) return;
     const error = new GatewayError(
@@ -131,9 +152,30 @@ export class RequestLifecycle {
       ...(this.generation && { generation: this.generation }),
       durationMs: Date.now() - this.startedAt,
     };
-    if (this.decision)
+    const decision: DecisionRecord | undefined =
+      this.decision ??
+      (this.route
+        ? {
+            requestId: this.request.id,
+            at: this.startedAt,
+            attempts: 0,
+            cache: 'bypass',
+            coalesced: false,
+            status: 0,
+            latencyMs: 0,
+          }
+        : undefined);
+    if (decision)
       result.decision = {
-        ...this.decision,
+        ...decision,
+        ...(this.route && { route: this.route }),
+        ...((this.keyId ?? decision.keyId) !== undefined && {
+          keyId: this.keyId ?? decision.keyId,
+        }),
+        ...(this.configVersion !== undefined && {
+          configVersion: this.configVersion,
+        }),
+        outcome,
         status: result.statusCode,
         errorCode: result.errorCode,
         latencyMs: result.durationMs,
@@ -149,7 +191,10 @@ export class RequestLifecycle {
       };
     this.result = result;
     for (const callback of this.finalizers.splice(0)) callback(result);
-    this.request.log.info(result, 'request finalized');
+    this.request.log.info(
+      this.logFields ? { ...result, ...this.logFields } : result,
+      'request finalized',
+    );
     this.onFinalize?.(result);
   }
 }

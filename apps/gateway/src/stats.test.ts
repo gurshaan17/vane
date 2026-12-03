@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { DecisionRecord } from '@gateway/shared';
 import { DecisionLog, RequestStats, percentiles } from './stats.js';
 import type { FinalizedRequest } from './lifecycle.js';
@@ -44,9 +44,6 @@ describe('percentiles', () => {
 });
 
 describe('RequestStats', () => {
-  const opened: RequestStats[] = [];
-  afterEach(() => opened.splice(0).forEach((stats) => stats.close()));
-
   const result = (
     statusCode: number,
     extra: Partial<FinalizedRequest> = {},
@@ -63,7 +60,6 @@ describe('RequestStats', () => {
   it('summarizes the last minute and keeps cumulative totals', () => {
     let now = 0;
     const stats = new RequestStats(() => now);
-    opened.push(stats);
     stats.record(result(200, { ttftMs: 5 }, { cache: 'hit' }));
     stats.record(result(200, {}, { cache: 'miss', coalesced: true }));
     stats.record(result(502, {}, { modelSelected: 'other', cache: 'bypass' }));

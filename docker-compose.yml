@@ -1,0 +1,80 @@
+# Local environment: gateway, three mock workers with different profiles,
+# Prometheus, Grafana and Jaeger. Redis is optional: `docker compose --profile redis up`.
+name: vane
+
+x-mock: &mock
+  build: .
+  command: ['node', 'apps/mock-worker/dist/server.js']
+  restart: unless-stopped
+  healthcheck:
+    test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8081/health']
+    interval: 5s
+    timeout: 2s
+    retries: 10
+
+services:
+  gateway:
+    build: .
+    environment:
+      GATEWAY_CONFIG: /app/config/gateway.compose.yaml
+    volumes:
+      - ./config:/app/config:ro
+    ports:
+      - '8080:8080'
+      - '127.0.0.1:8082:8082'
+    depends_on:
+      mock-fast: { condition: service_healthy }
+      mock-slow: { condition: service_healthy }
+      mock-flaky: { condition: service_healthy }
+      jaeger: { condition: service_started }
+    restart: unless-stopped
+    # Longer than server.shutdownGraceMs (30 s) so SIGTERM drains before SIGKILL.
+    stop_grace_period: 40s
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8080/readyz']
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
+  mock-fast:
+    <<: *mock
+    environment: { MOCK_HOST: 0.0.0.0, PORT: '8081', MOCK_PROFILE: fast-small }
+  mock-slow:
+    <<: *mock
+    environment: { MOCK_HOST: 0.0.0.0, PORT: '8081', MOCK_PROFILE: slow-large }
+  mock-flaky:
+    <<: *mock
+    environment: { MOCK_HOST: 0.0.0.0, PORT: '8081', MOCK_PROFILE: flaky }
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - '127.0.0.1:9090:9090'
+    depends_on: [gateway]
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/gateway.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - '127.0.0.1:3000:3000'
+    depends_on: [prometheus, jaeger]
+
+  jaeger:
+    # All-in-one; receives OTLP/HTTP on 4318 and serves the UI on 16686.
+    image: jaegertracing/jaeger:2.9.0
+    ports:
+      - '127.0.0.1:16686:16686'
+
+  redis:
+    image: redis:7.4-alpine
+    profiles: [redis]
+    ports:
+      - '127.0.0.1:6379:6379'

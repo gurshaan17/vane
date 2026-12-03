@@ -65,12 +65,12 @@ export function statsSnapshot(runtime: Runtime): AdminStats {
     totals: { ...runtime.stats.totals },
     cache: { entries: runtime.cache.size, bytes: runtime.cache.bytes },
     workers: workerSnapshots(generation),
-    eventLoopDelayMs: { ...runtime.stats.eventLoopDelayMs },
+    eventLoopDelayMs: { ...runtime.loop.delay },
   };
 }
 
 /**
- * The admin plane on its own listener. Every route requires an admin key; in
+ * The admin plane and /metrics on their own listener. Every route requires an admin key; in
  * open mode (no keys configured) it is unauthenticated, like the public API,
  * and binds to localhost by default.
  */
@@ -104,6 +104,11 @@ export function createAdminApp(runtime: Runtime) {
     reply.send(new GatewayError(404, 'not_found', 'Route not found'));
   });
 
+  // Prometheus scrape target; needs an admin key unless the gateway runs open.
+  app.get('/metrics', async (_request, reply) => {
+    const { contentType, body } = await runtime.metrics.render();
+    return reply.type(contentType).send(body);
+  });
   app.get('/admin/stats', async () => statsSnapshot(runtime));
   app.get('/admin/workers', async () => ({
     configVersion: runtime.current.version,

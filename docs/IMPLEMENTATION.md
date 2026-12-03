@@ -1,6 +1,6 @@
 # Inference Gateway implementation plan
 
-Status: execution in progress; **Phases 1–16 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
+Status: execution in progress; **Phases 1–17 are complete**. Source of truth: [SPEC.md](SPEC.md), Draft v0.1. See [ARCHITECTURE.md](ARCHITECTURE.md) for proposed ownership, correctness and benchmark refinements mapped to these phases.
 
 This plan divides the specification into small deliverables that can be reviewed and verified independently. A phase is complete only when its exit checks pass. Phases 1–5 deliver the usable P0 path. Keep later functionality out of earlier phases unless required to make that phase work.
 
@@ -8,7 +8,7 @@ This plan divides the specification into small deliverables that can be reviewed
 
 Present: pnpm workspace, strict TypeScript base configuration, shared chat interfaces, a JSON/SSE gateway proxy, a reproducible mock worker, example configuration and a lockfile.
 
-Phases 1–16 deliver the compiled workspace, schema-derived configuration, HTTP request lifecycle, JSON and SSE proxying, mock workers, health probes, baseline routing, bounded retries, circuit breakers, dispatch queue, task analysis, automatic model selection, API-key authentication, admission control, the exact response cache, request coalescing, the admin plane and configuration reload. Readiness requires an eligible worker serving a configured model. Observability exports and adaptive routing are pending.
+Phases 1–17 deliver the compiled workspace, schema-derived configuration, HTTP request lifecycle, JSON and SSE proxying, mock workers, health probes, baseline routing, bounded retries, circuit breakers, dispatch queue, task analysis, automatic model selection, API-key authentication, admission control, the exact response cache, request coalescing, the admin plane, configuration reload, Prometheus metrics, OpenTelemetry tracing, event-loop shedding, graceful drain and a Docker Compose stack. Readiness requires an eligible worker serving a configured model. Adaptive routing is pending.
 
 ## Execution rules
 
@@ -257,6 +257,8 @@ These clarify implementation ambiguities; changes to public behavior should be r
 **Exit:** secrets remain redacted; invalid reload preserves service; valid reload under traffic does not interrupt active work.
 
 ## Phase 17 — Observability and operational lifecycle
+
+**Status:** complete. See the Phase 17 completion record below.
 
 **Depends on:** 9–16. **Spec:** sections 7.13, 9.3, 10.
 
@@ -651,3 +653,79 @@ The compiled smoke test now checks the admin listener (403 for a client key, sta
 - Breaker and health state are not carried across reloads.
 - Draining, adding or removing workers at runtime, and managing API keys, remain stretch items.
 - Event-loop delay is reported but not yet used for shedding (Phase 17). Prometheus metrics are Phase 17.
+
+### Phase 17 completion
+
+Recorded by the commit containing this entry.
+
+**Dependencies.** Added exact pins: `prom-client` 15.1.3 and OpenTelemetry `api` 1.10.0, `core`, `resources` and `sdk-trace` 3.1.2, and `exporter-trace-otlp-http` 0.302.0. These form one compatible 3.x line, with no peer warnings. Auto-instrumentation packages were not added.
+
+**Metrics.** `metrics.ts` registers the full SPEC 7.13 inventory on its own registry, plus prom-client default process metrics (including `nodejs_eventloop_lag_seconds`). The metrics are served at `GET /metrics` on the admin listener, behind admin authentication. Labels are bounded:
+
+- No request ID, key ID or request text becomes a label.
+- Model labels outside the configured catalogue become `other`.
+- Routes outside the API become `other`.
+- Fields not yet known on early rejections become `none`.
+
+Per-worker in-flight, health and circuit state, plus per-model queue depth, are read at scrape time from the current generation. Two additions beyond SPEC 7.13: `gateway_rate_limited_total` also counts `global` and `event_loop` shedding, and a new `gateway_event_loop_delay_seconds` gauge exports the shedding signal. Token counters count physical upstream tokens, so cache hits and coalesced followers are not counted twice.
+
+**Overhead stages.** Overhead histograms time auth, ratelimit (admission and token reservation), analyze, select (model ranking) and route (each worker selection). Queue wait has its own histogram. Retries are counted by failure kind. Failovers are counted for a retry on another worker and for an `auto` fallback to a lower-ranked model. Interrupted streams are counted per worker.
+
+**Decision records and logs.** Every `/v1/*` request finalizes with a decision record carrying route, outcome and configuration version. Authentication, schema and admission failures, which have no task or model yet, are included. `DecisionRecord` now makes the task, model, priority and strategy fields optional. Fastify's per-request log lines are disabled, so each request produces exactly one `request finalized` line with its decision. Bodies appear in that line only when `logging.logBodies` is true.
+
+**Tracing.** `tracing.ts` builds a dedicated `TracerProvider`. It uses a `BatchSpanProcessor` and an OTLP/HTTP exporter when `observability.otlpEndpoint` is set; `/v1/traces` is appended to the base URL. Otherwise it uses the no-op tracer. Each API request gets:
+
+- a `gateway.request` server span that continues an inbound W3C `traceparent`;
+- child spans `auth`, `ratelimit`, `ratelimit.tokens`, `cache`, `analyze`, `select_model` and `route`;
+- one `upstream` client span per attempt, with `worker.id`, `model`, `retry.attempt`, `ttft_ms` and error status. The attempt span is the parent in the `traceparent` sent to the worker.
+
+The root span records status, outcome, model, worker, cache, coalescing and attempts. Closing the app flushes the batch processor, bounded to 5 s. Coalesced followers have their own root spans, while the shared upstream spans belong to the trace that started the execution.
+
+**Event-loop shedding.** `loop.ts` samples `monitorEventLoopDelay` every 500 ms. Admission sheds new requests with 503 `gateway_overloaded` and `retry-after: 1` once the interval p99 exceeds `limits.maxEventLoopLagMs`. Shedding stops only when the p99 falls below half that threshold. A threshold of 0 disables shedding, and reload updates the threshold. Health endpoints and the admin listener are never shed. The admin stats `eventLoopDelayMs` now come from the same monitor.
+
+**Shutdown.** `app.shutdown(graceMs)` runs on SIGTERM and SIGINT:
+
+1. Readiness turns false.
+2. Fastify closes the listener to new connections, and responses carry `connection: close`.
+3. In-flight requests get `server.shutdownGraceMs` to finish.
+4. After that, every remaining request is aborted with `shutting_down`. Streams already sending receive an SSE error event and no `[DONE]`; other requests get 503. A 1 s backstop closes any remaining sockets.
+5. Idle keep-alive sockets are swept so the listener can close.
+6. `onClose` stops and closes every generation's registry and pools, the loop monitor, and the tracer (flushing spans).
+
+The admin listener closes last. `server.ts` adds the crash policy: an uncaught exception or unhandled rejection is logged as fatal and the process exits with status 1.
+
+**Compose.** Added:
+
+- a `Dockerfile`: Node 22.19.0 Alpine, pnpm 10.14.0, a frozen install, and one image for the gateway and the mock worker;
+- `.dockerignore`;
+- `docker-compose.yml`: the gateway, three mock workers (`fast-small`, `slow-large`, `flaky`) with health checks, Prometheus 3.5.0, Grafana 12.1.0 and Jaeger 2.9.0, plus Redis 7.4 behind an optional `redis` profile;
+- `config/gateway.compose.yaml`: open mode, admin bound inside the container network and published on 127.0.0.1, OTLP to Jaeger;
+- `observability/prometheus.yml`;
+- Grafana datasources and a provisioned 14-panel gateway dashboard.
+
+The gateway's `stop_grace_period` (40 s) is longer than its shutdown grace.
+
+**Tests:** 13 observability integration tests cover:
+
+- The metric inventory, with bounded labels, admin authentication, the 404-to-`other` label, cache and rate-limit events, all five overhead stages, the token counts and the process metrics.
+- Retry and failover counters, and the `auto` selection counter.
+- Decision records for 401, 400, a miss and a hit, with no record for `/healthz`.
+- One log line per request with no prompt, response or key, and bodies present only with `logBodies`.
+- A full trace with inbound `traceparent` continuation, every child span parented to the root, two attempt spans with distinct workers and an error status on the first, and each worker call carrying its attempt span as parent.
+- Streaming `ttft_ms`, and a root span for an early 401.
+- Spans flushed to a fake OTLP collector only at close.
+- Event-loop shedding with hysteresis, recovery and counters.
+- Graceful drain: new connections refused, the held request finishing with 200, and no generations or admission slots left.
+- Forced termination after a 100 ms grace: an SSE error event without `[DONE]`, a 503 for the JSON request, and everything released.
+
+A unit test covers `LoopMonitor` hysteresis. The configuration test now loads the Compose config. The compiled smoke test now checks `/metrics` (403 for a client key, the request counters, the event-loop metric), and the process still exits on its own after SIGTERM.
+
+**Verification:** `pnpm test` (25 files, 344 tests; four consecutive full runs passed), `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm build`, `pnpm test:smoke` and `docker compose config` pass on Node 26.7.0. Node 22 remains unverified on this machine.
+
+**Limitations:**
+
+- The Docker daemon was not running, so the image build and the Compose stack were not started. Image tags were not pulled, and the Grafana dashboard has not been viewed.
+- Fastify and undici are not auto-instrumented. Spans cover the gateway pipeline only.
+- Event-loop shedding applies at admission. Work already admitted continues.
+- The crash policy is not covered by an automated test.
+- Prometheus scraping with API keys configured needs the admin key supplied as a credentials file; the Compose stack runs open.

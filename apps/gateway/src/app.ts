@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import { proxyStream } from './streaming.js';
 import Fastify from 'fastify';
+import type { Context } from '@opentelemetry/api';
 import type {
   DecisionRecord,
   ModelSelection,
@@ -26,11 +27,15 @@ import {
   type CacheStore,
 } from './cache.js';
 import { Runtime, type Generation } from './runtime.js';
+import { fail, type Telemetry } from './tracing.js';
+import type { LoopMonitor } from './loop.js';
 import type { Coalescer } from './coalescer.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
     workerRegistry: import('./registry.js').WorkerRegistry;
+    /** Drain: stop accepting, let in-flight work finish within the grace period, then close. */
+    shutdown: (graceMs?: number) => Promise<void>;
     admission: Admission;
     responseCache: CacheStore;
     coalescer: Coalescer<unknown, unknown>;
@@ -40,13 +45,15 @@ declare module 'fastify' {
     lifecycle: RequestLifecycle | null;
     principal: Principal | null;
     generation: Generation | null;
+    traceContext: Context | null;
   }
 }
 
 export type ChatDispatch = (
   request: GatewayRequest,
   extensions: RequestExtensions,
-  traceparent?: string,
+  /** Trace context of the request's root span; upstream spans become its children. */
+  trace?: Context,
   onDispatch?: (
     release: (result: FinalizedRequest) => void,
     route?: Pick<DecisionRecord, 'strategy' | 'workerId' | 'modelSelected'> & {
@@ -75,11 +82,21 @@ export interface AppOptions {
   cacheStore?: CacheStore;
   /** Re-read and validate configuration for POST /admin/config/reload and SIGHUP. */
   loadConfig?: () => Promise<ResolvedConfig>;
+  /** Telemetry override (tests inject an in-memory span exporter). */
+  telemetry?: Telemetry;
+  loop?: LoopMonitor;
+  /** Log destination override (tests capture log lines). */
+  logStream?: { write(line: string): void };
 }
 
 export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
   const app = Fastify({
-    logger: { level: config.logging.level },
+    logger: {
+      level: config.logging.level,
+      ...(options.logStream && { stream: options.logStream }),
+    },
+    // Exactly one structured line per request, written at finalization.
+    disableRequestLogging: true,
     bodyLimit: config.server.bodyLimitBytes,
     http: { maxHeaderSize: config.server.maxHeaderBytes },
     requestIdHeader: false,
@@ -105,8 +122,14 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     rateLimitStore: options.rateLimitStore,
     cacheStore: options.cacheStore,
     loadConfig: options.loadConfig,
+    telemetry: options.telemetry,
+    loop: options.loop,
     log: app.log,
   });
+  const { telemetry, metrics } = runtime;
+  const active = new Set<RequestLifecycle>();
+  let idle: (() => void) | undefined;
+  let draining = false;
   const onFinalize = (result: FinalizedRequest) => {
     runtime.record(result);
     options.onFinalize?.(result);
@@ -116,6 +139,7 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
   app.decorateRequest('lifecycle', null);
   app.decorateRequest('principal', null);
   app.decorateRequest('generation', null);
+  app.decorateRequest('traceContext', null);
   app.decorate('runtime', runtime);
   app.decorate('admission', runtime.admission);
   app.decorate('workerRegistry', {
@@ -132,16 +156,63 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     );
   app.addHook('onRequest', async (request, reply) => {
     reply.header('x-request-id', request.id);
-    request.lifecycle = new RequestLifecycle(
+    const lifecycle = new RequestLifecycle(
       request,
       reply,
       config.server.defaultTimeoutMs,
       onFinalize,
     );
+    request.lifecycle = lifecycle;
+    active.add(lifecycle);
+    lifecycle.addFinalizer(() => {
+      active.delete(lifecycle);
+      if (!active.size) idle?.();
+    });
     // The request keeps the configuration generation it arrived under.
     const generation = runtime.acquire();
     request.generation = generation;
-    request.lifecycle.addFinalizer(() => runtime.release(generation));
+    lifecycle.configVersion = generation.version;
+    lifecycle.addFinalizer(() => runtime.release(generation));
+    const path = request.url.split('?', 1)[0];
+    const api = path.startsWith('/v1/');
+    if (api) {
+      lifecycle.route = request.routeOptions.url ?? 'unmatched';
+      const { span, context } = telemetry.startRequest(request.headers, {
+        'http.request.method': request.method,
+        'http.route': lifecycle.route,
+        'gateway.request_id': request.id,
+        'gateway.config_version': generation.version,
+      });
+      request.traceContext = context;
+      lifecycle.addFinalizer((result) => {
+        const decision = result.decision;
+        span.setAttributes({
+          'http.response.status_code': result.statusCode,
+          'gateway.outcome': result.outcome,
+          ...(decision?.keyId && { 'gateway.key_id': decision.keyId }),
+          ...(decision?.modelSelected && {
+            'gateway.model': decision.modelSelected,
+          }),
+          ...(decision?.workerId && { 'worker.id': decision.workerId }),
+          'gateway.cache': decision?.cache ?? 'bypass',
+          'gateway.coalesced': decision?.coalesced ?? false,
+          'gateway.attempts': decision?.attempts ?? 0,
+          ...(result.ttftMs !== undefined && { ttft_ms: result.ttftMs }),
+        });
+        if (result.statusCode >= 500)
+          fail(span, { code: result.errorCode ?? 'error' });
+        span.end();
+      });
+    }
+    if (draining && path !== '/healthz') {
+      reply.header('connection', 'close');
+      throw new GatewayError(
+        503,
+        'shutting_down',
+        'Gateway is shutting down',
+        'server_error',
+      );
+    }
     const rawHeaders = request.raw.rawHeaders;
     const bytes = rawHeaders.reduce(
       (sum, value) => sum + Buffer.byteLength(value) + 2,
@@ -157,13 +228,17 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
         'Request headers exceed the configured limit',
       );
     // Authenticate before the body is read, so rejected callers cost no parsing or upstream work.
-    const path = request.url.split('?', 1)[0];
     const admin = path === '/admin' || path.startsWith('/admin/');
-    if (admin || path.startsWith('/v1/')) {
-      request.principal = generation.authenticator.authenticate(
-        request.headers,
+    if (admin || api) {
+      const principal = telemetry.stage(
+        'auth',
+        'auth',
+        request.traceContext ?? undefined,
+        () => generation.authenticator.authenticate(request.headers),
       );
-      if (admin) requireRole(request.principal, 'admin');
+      request.principal = principal;
+      lifecycle.keyId = principal.keyId;
+      if (admin) requireRole(principal, 'admin');
     }
     // Header deadlines also cover clients that stall while uploading their body.
     request.lifecycle.shortenDeadline(
@@ -200,15 +275,77 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
   app.addHook('onReady', async () => {
     await runtime.start();
   });
+  // Ask clients to drop keep-alive connections once draining starts.
+  app.addHook('onSend', async (_request, reply) => {
+    if (draining) reply.header('connection', 'close');
+  });
   app.addHook('preClose', async () => {
-    runtime.stop();
+    // Readiness turns false first; workers keep serving in-flight requests.
+    draining = true;
   });
   app.get('/readyz', async (_request, reply) => {
-    const ready = runtime.current.dispatch.registry.ready;
-    return reply.code(ready ? 200 : 503).send({ ready });
+    const ready = !draining && runtime.current.dispatch.registry.ready;
+    return reply
+      .code(ready ? 200 : 503)
+      .send({ ready, ...(draining && { draining: true }) });
   });
   app.addHook('onClose', async () => {
+    // Fastify runs onClose after in-flight requests complete.
+    runtime.stop();
     await runtime.close();
+  });
+
+  const waitIdle = (ms: number) =>
+    new Promise<boolean>((resolve) => {
+      if (!active.size) return resolve(true);
+      const timer = setTimeout(() => {
+        idle = undefined;
+        resolve(false);
+      }, ms);
+      timer.unref();
+      idle = () => {
+        clearTimeout(timer);
+        idle = undefined;
+        resolve(true);
+      };
+    });
+  let shuttingDown: Promise<void> | undefined;
+  app.decorate('shutdown', (graceMs = config.server.shutdownGraceMs) => {
+    shuttingDown ??= (async () => {
+      draining = true;
+      app.log.info(
+        { inFlight: active.size, graceMs },
+        'draining: listener closed to new connections',
+      );
+      // Stops accepting connections and closes idle keep-alive sockets.
+      const closing = app.close();
+      if (!(await waitIdle(graceMs))) {
+        app.log.warn(
+          { inFlight: active.size },
+          'shutdown grace period elapsed; terminating remaining requests',
+        );
+        const error = new GatewayError(
+          503,
+          'shutting_down',
+          'Gateway is shutting down',
+          'server_error',
+        );
+        // Streams get an SSE error event; other requests get a 503.
+        for (const lifecycle of active) lifecycle.terminate(error);
+        await waitIdle(1000);
+      }
+      // Responses are finished; drop keep-alive sockets so the listener can close.
+      const sweep = setInterval(() => app.server.closeIdleConnections(), 25);
+      const force = setTimeout(() => app.server.closeAllConnections(), 1000);
+      app.server.closeIdleConnections();
+      try {
+        await closing;
+      } finally {
+        clearInterval(sweep);
+        clearTimeout(force);
+      }
+    })();
+    return shuttingDown;
   });
   app.get('/v1/models', async (request) =>
     request.generation!.dispatch.listModels(
@@ -234,11 +371,20 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     lifecycle.shortenDeadline(extensions.timeoutMs);
     lifecycle.signal.throwIfAborted();
     const stream = body.stream ?? false;
-    const analysis = analyzeRequest({
-      body,
-      endpoint: 'chat',
-      stream,
-      hint: extensions.task,
+    const trace = request.traceContext ?? undefined;
+    if (config.logging.logBodies) lifecycle.logFields = { requestBody: body };
+    const analysis = telemetry.stage('analyze', 'analyze', trace, (span) => {
+      const result = analyzeRequest({
+        body,
+        endpoint: 'chat',
+        stream,
+        hint: extensions.task,
+      });
+      span.setAttributes({
+        'gateway.task': result.task,
+        'gateway.task_source': result.source,
+      });
+      return result;
     });
     const gatewayRequest: GatewayRequest = {
       id: request.id,
@@ -288,8 +434,10 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     const cacheKey = config.cache.enabled ? key : undefined;
     lifecycle.decision.cache = cacheKey ? 'miss' : 'bypass';
     reply.header('x-gateway-cache', lifecycle.decision.cache);
-    // Admission: global shedding, key concurrency, then the request bucket.
-    const ticket = admission.admit(principal);
+    // Admission: event-loop and global shedding, key concurrency, then the request bucket.
+    const ticket = telemetry.stage('ratelimit', 'ratelimit', trace, () =>
+      admission.admit(principal),
+    );
     lifecycle.addFinalizer((result) =>
       ticket.settle({
         usedTokens: usedTokens(result.usage),
@@ -297,45 +445,57 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
       }),
     );
     // A hit returns before tokens are reserved: it spends one request and no tokens.
-    const hit = cacheKey ? cache.get(cacheKey) : undefined;
-    if (hit && workerDispatch.authorizeCached(gatewayRequest, hit.model)) {
-      const replay = stream
-        ? config.cache.replayStreaming
-          ? replayEvents(hit, includeUsage(body))
-          : undefined
-        : [];
-      if (replay) {
-        Object.assign(lifecycle.decision, {
-          cache: 'hit',
-          modelSelected: hit.model,
-        });
-        if (hit.usage) lifecycle.usage = hit.usage;
-        ticket.observeTokens();
-        reply.headers({
-          ...ticket.headers(),
-          'x-gateway-cache': 'hit',
-          'x-gateway-model': hit.model,
-          'x-gateway-attempts': '0',
-          'x-gateway-fallback': 'false',
-        });
-        if (stream) {
-          await proxyStream(Readable.from(replay), reply, lifecycle, config);
-          return reply;
-        }
-        return reply.type('application/json').send(hit.body);
-      }
+    const cacheSpan = telemetry.startSpan('cache', trace);
+    let replay: string[] | undefined;
+    let hit;
+    try {
+      hit = cacheKey ? cache.get(cacheKey) : undefined;
+      if (hit && workerDispatch.authorizeCached(gatewayRequest, hit.model))
+        replay = stream
+          ? config.cache.replayStreaming
+            ? replayEvents(hit, includeUsage(body))
+            : undefined
+          : [];
+    } catch (error) {
+      fail(cacheSpan, error);
+      throw error;
+    } finally {
+      const result = !cacheKey ? 'bypass' : replay ? 'hit' : 'miss';
+      cacheSpan.setAttribute('gateway.cache', result);
+      cacheSpan.end();
+      metrics.cacheEvents.inc({ result });
     }
-    ticket.reserveTokens(
-      analysis.estimatedPromptTokens +
-        (maxOutputTokens(body) || config.rateLimit.defaultMaxTokens),
+    if (hit && replay) {
+      Object.assign(lifecycle.decision, {
+        cache: 'hit',
+        modelSelected: hit.model,
+      });
+      if (hit.usage) lifecycle.usage = hit.usage;
+      ticket.observeTokens();
+      reply.headers({
+        ...ticket.headers(),
+        'x-gateway-cache': 'hit',
+        'x-gateway-model': hit.model,
+        'x-gateway-attempts': '0',
+        'x-gateway-fallback': 'false',
+      });
+      if (stream) {
+        await proxyStream(Readable.from(replay), reply, lifecycle, config);
+        return reply;
+      }
+      return reply.type('application/json').send(hit.body);
+    }
+    telemetry.stage('ratelimit', 'ratelimit.tokens', trace, () =>
+      ticket.reserveTokens(
+        analysis.estimatedPromptTokens +
+          (maxOutputTokens(body) || config.rateLimit.defaultMaxTokens),
+      ),
     );
     reply.headers(ticket.headers());
     const result = await dispatch(
       gatewayRequest,
       extensions,
-      typeof request.headers.traceparent === 'string'
-        ? request.headers.traceparent
-        : undefined,
+      trace,
       (callback, route) => {
         if (route && lifecycle.decision)
           Object.assign(lifecycle.decision, { attempts: 1 }, route);
@@ -362,7 +522,16 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
       );
       // Only a stream that ended with [DONE] after every byte reached the client is stored.
       const entry = completed && capture?.toEntry(modelUsed!);
-      if (entry) cache.set(cacheKey!, entry);
+      if (entry && cache.set(cacheKey!, entry))
+        metrics.cacheEvents.inc({ result: 'store' });
+      if (
+        !completed &&
+        reply.raw.headersSent &&
+        lifecycle.errorCode !== 'client_cancelled'
+      )
+        metrics.streamInterrupted.inc({
+          worker: result.headers?.['x-gateway-worker'] ?? 'none',
+        });
       return reply;
     }
     const usage = (result.body as { usage?: unknown } | null)?.usage;
@@ -373,8 +542,11 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
       const entry = cache.get(cacheKey)
         ? undefined
         : entryFromCompletion(result.body, modelUsed);
-      if (entry) cache.set(cacheKey, entry);
+      if (entry && cache.set(cacheKey, entry))
+        metrics.cacheEvents.inc({ result: 'store' });
     }
+    if (config.logging.logBodies)
+      lifecycle.logFields = { requestBody: body, responseBody: result.body };
     if (result.headers) reply.headers(result.headers);
     if (result.contentType) reply.type(result.contentType);
     return reply.code(result.statusCode).send(result.body);

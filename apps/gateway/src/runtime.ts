@@ -12,6 +12,9 @@ import {
   type CacheStore,
 } from './cache.js';
 import { DecisionLog, RequestStats } from './stats.js';
+import { GatewayMetrics } from './metrics.js';
+import { Telemetry } from './tracing.js';
+import { LoopMonitor } from './loop.js';
 
 export type WorkerDispatch = ReturnType<typeof createWorkerDispatch>;
 
@@ -24,6 +27,7 @@ export interface Generation {
   readonly config: ResolvedConfig;
   readonly authenticator: Authenticator;
   readonly dispatch: WorkerDispatch;
+  readonly modelIds: ReadonlySet<string>;
   /** Fingerprint of the model catalogue; part of every cache key. */
   readonly cacheRevision: string;
   readonly loadedAt: number;
@@ -67,6 +71,10 @@ export interface RuntimeOptions {
   cacheStore?: CacheStore;
   /** Re-reads and validates the configuration source for reloads. */
   loadConfig?: () => Promise<ResolvedConfig>;
+  /** Defaults to Prometheus metrics plus OTLP tracing when configured. */
+  telemetry?: Telemetry;
+  /** Defaults to a monitor using limits.maxEventLoopLagMs. */
+  loop?: LoopMonitor;
   log?: {
     info(object: unknown, message: string): void;
     error(object: unknown, message: string): void;
@@ -88,6 +96,8 @@ export class Runtime {
   cache: CacheStore;
   readonly decisions: DecisionLog;
   readonly stats = new RequestStats();
+  readonly telemetry: Telemetry;
+  readonly loop: LoopMonitor;
 
   constructor(
     config: ResolvedConfig,
@@ -109,7 +119,35 @@ export class Runtime {
     this.cache =
       options.cacheStore ?? new MemoryCacheStore(cacheLimits(config));
     this.decisions = new DecisionLog(config.observability.decisionBuffer);
+    this.telemetry =
+      options.telemetry ??
+      new Telemetry(new GatewayMetrics(), {
+        otlpEndpoint: config.observability.otlpEndpoint,
+      });
+    this.loop =
+      options.loop ?? new LoopMonitor(config.limits.maxEventLoopLagMs);
+    const metrics = this.telemetry.metrics;
+    this.admission.shed = () => this.loop.overloaded;
+    this.admission.onReject = (limit) => metrics.rateLimited.inc({ limit });
+    metrics.attach({
+      workers: () =>
+        [...this.current.dispatch.registry.entries.values()].map(
+          ({ config: worker, state }) => ({
+            id: worker.id,
+            inFlight: state.inFlight,
+            health: state.health,
+            breaker: state.breaker,
+          }),
+        ),
+      queueDepths: () => this.current.dispatch.queue.depths(),
+      models: () => this.current.modelIds,
+      eventLoopDelaySeconds: () => this.loop.delay.p99 / 1000,
+    });
     this.current = this.build(config, 1);
+  }
+
+  get metrics() {
+    return this.telemetry.metrics;
   }
 
   private build(config: ResolvedConfig, version: number): Generation {
@@ -117,7 +155,8 @@ export class Runtime {
       version,
       config,
       authenticator: new Authenticator(config.auth.keys),
-      dispatch: createWorkerDispatch(config),
+      dispatch: createWorkerDispatch(config, this.telemetry),
+      modelIds: new Set(config.models.map((model) => model.id)),
       cacheRevision: sha256(canonicalJson(config.models)).slice(0, 16),
       loadedAt: Date.now(),
       leases: 0,
@@ -129,6 +168,7 @@ export class Runtime {
 
   /** Probe the first generation's workers before the public listener opens. */
   start() {
+    this.loop.start();
     return this.current.dispatch.registry.start();
   }
 
@@ -149,6 +189,7 @@ export class Runtime {
     try {
       if (result.decision) this.decisions.push(result.decision);
       this.stats.record(result);
+      this.metrics.recordRequest(result);
     } catch (error) {
       // Observability must never prevent request cleanup.
       this.options.log?.error({ err: error }, 'failed to record request');
@@ -226,6 +267,7 @@ export class Runtime {
       this.current = next;
       next = undefined;
       this.admission.maxGlobalInFlight = config.limits.maxGlobalInFlight;
+      this.loop.thresholdMs = config.limits.maxEventLoopLagMs;
       if (
         !this.cacheInjected &&
         !same(cacheLimits(previous.config), cacheLimits(config))
@@ -282,13 +324,15 @@ export class Runtime {
 
   close() {
     this.closing ??= (async () => {
-      this.stats.close();
+      this.loop.stop();
       await Promise.all(
         [...this.generations].map((generation) => {
           this.retire(generation);
           return generation.closed;
         }),
       );
+      // Flush buffered spans last, so spans from the final requests are exported.
+      await this.telemetry.shutdown();
     })();
     return this.closing;
   }

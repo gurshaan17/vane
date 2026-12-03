@@ -1,4 +1,4 @@
-import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
+import { performance } from 'node:perf_hooks';
 import type { AdminStats, DecisionRecord, Percentiles } from '@gateway/shared';
 import type { FinalizedRequest } from './lifecycle.js';
 
@@ -57,18 +57,8 @@ export class RequestStats {
   private head = 0;
   readonly totals = { requests: 0, errors: 0, cacheHits: 0, coalesced: 0 };
   private readonly startedAt = performance.now();
-  private readonly loop = monitorEventLoopDelay({ resolution: 10 });
-  private loopSnapshot = { p50: 0, p99: 0, max: 0 };
-  private loopTimer: NodeJS.Timeout;
 
-  constructor(
-    private readonly now: () => number = () => Date.now(),
-    loopIntervalMs = 5000,
-  ) {
-    this.loop.enable();
-    this.loopTimer = setInterval(() => this.sampleLoop(), loopIntervalMs);
-    this.loopTimer.unref();
-  }
+  constructor(private readonly now: () => number = () => Date.now()) {}
 
   record(result: FinalizedRequest) {
     const decision = result.decision;
@@ -103,16 +93,6 @@ export class RequestStats {
       this.samples = this.samples.slice(this.head);
       this.head = 0;
     }
-  }
-
-  private sampleLoop() {
-    const ms = (ns: number) => Math.round(ns / 1e4) / 100;
-    this.loopSnapshot = {
-      p50: ms(this.loop.percentile(50)),
-      p99: ms(this.loop.percentile(99)),
-      max: ms(this.loop.max),
-    };
-    this.loop.reset();
   }
 
   window(): Omit<AdminStats['window'], never> {
@@ -155,14 +135,5 @@ export class RequestStats {
 
   get uptimeMs() {
     return Math.round(performance.now() - this.startedAt);
-  }
-
-  get eventLoopDelayMs() {
-    return this.loopSnapshot;
-  }
-
-  close() {
-    clearInterval(this.loopTimer);
-    this.loop.disable();
   }
 }

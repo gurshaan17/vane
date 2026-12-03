@@ -203,6 +203,13 @@ try {
   const stats = await (await admin('/admin/stats')).json();
   assert.equal(stats.configVersion, 1);
   assert.ok(stats.totals.requests >= 4);
+  assert.equal((await admin('/metrics', apiKey)).status, 403);
+  const metrics = await (await admin('/metrics')).text();
+  assert.match(
+    metrics,
+    /gateway_requests_total\{route="\/v1\/chat\/completions"/,
+  );
+  assert.match(metrics, /nodejs_eventloop_lag_seconds/);
   const effective = await (await admin('/admin/config')).text();
   assert.ok(
     !effective.includes(createHash('sha256').update(apiKey).digest('hex')),
@@ -234,6 +241,7 @@ try {
       compiledModels: 'passed',
       unknownModel: 'passed',
       adminPlane: 'passed',
+      metrics: 'passed',
       sighupReload: 'passed',
       gracefulShutdown: 'passed',
     }),

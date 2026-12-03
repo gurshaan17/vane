@@ -102,19 +102,29 @@ export interface ModelSelection {
   modelRanking: ModelScore[];
   modelWeights: { quality: number; latency: number; cost: number };
 }
+/**
+ * One record per API request. Requests rejected before analysis (authentication,
+ * schema, admission) carry only the identifying and outcome fields.
+ */
 export interface DecisionRecord {
   requestId: string;
   at: number;
-  keyId: string;
-  task: Task;
-  taskSource: 'hint' | 'rule' | 'classifier' | 'default';
-  priority: Priority;
-  modelRequested: string;
-  modelSelected: string;
+  /** Absent when the request failed authentication. */
+  keyId?: string;
+  /** Normalized route, e.g. /v1/chat/completions. */
+  route?: string;
+  /** Configuration generation that served the request. */
+  configVersion?: number;
+  outcome?: 'completed' | 'rejected' | 'cancelled' | 'timeout';
+  task?: Task;
+  taskSource?: 'hint' | 'rule' | 'classifier' | 'default';
+  priority?: Priority;
+  modelRequested?: string;
+  modelSelected?: string;
   modelRanking?: ModelScore[];
   modelWeights?: ModelSelection['modelWeights'];
   modelFallback?: boolean;
-  strategy: string;
+  strategy?: string;
   workerId?: string;
   attempts: number;
   cache: 'hit' | 'miss' | 'bypass';

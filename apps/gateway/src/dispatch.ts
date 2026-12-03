@@ -2,7 +2,7 @@ import type { GatewayRequest, RouteContext } from '@gateway/shared';
 import type { ResolvedConfig } from './config.js';
 import { GatewayError } from './errors.js';
 import { UpstreamError } from './adapter.js';
-import { WorkerRegistry } from './registry.js';
+import { WorkerRegistry, type WorkerOutcome } from './registry.js';
 import {
   WorkerRouter,
   baselineStrategy,
@@ -18,6 +18,9 @@ import type { ChatBody } from './validation.js';
 import type { FinalizedRequest } from './lifecycle.js';
 import { Coalescer } from './coalescer.js';
 import { sha256 } from './cache.js';
+import { SpanKind, type Context } from '@opentelemetry/api';
+import { GatewayMetrics } from './metrics.js';
+import { Telemetry, fail } from './tracing.js';
 
 type DispatchResult = Awaited<ReturnType<ChatDispatch>>;
 type OnDispatch = Parameters<ChatDispatch>[3];
@@ -43,7 +46,13 @@ function generationSample(result: FinalizedRequest, startedAt: number) {
 }
 
 /** Baseline routing reserves capacity before upstream dispatch. */
-export function createWorkerDispatch(config: ResolvedConfig) {
+export function createWorkerDispatch(
+  config: ResolvedConfig,
+  telemetry: Telemetry = new Telemetry(
+    new GatewayMetrics({ defaultMetrics: false }),
+  ),
+) {
+  const { metrics } = telemetry;
   const defaultStrategy = baselineStrategy(config.routing.strategy);
   const registry = new WorkerRegistry(config);
   const router = new WorkerRouter(
@@ -86,9 +95,19 @@ export function createWorkerDispatch(config: ResolvedConfig) {
   }
 
   /** One bounded queue wait per attempt; capacity is reserved again after waking. */
-  async function acquire(ctx: RouteContext, strategy: BaselineStrategy) {
+  async function acquire(
+    ctx: RouteContext,
+    strategy: BaselineStrategy,
+    trace: Context | undefined,
+  ) {
+    const select = () =>
+      telemetry.stage('route', 'route', trace, (span) => {
+        const selection = router.select(ctx, strategy);
+        span.setAttribute('worker.id', selection.entry.config.id);
+        return selection;
+      });
     try {
-      return router.select(ctx, strategy);
+      return select();
     } catch (error) {
       if (
         !(error instanceof GatewayError) ||
@@ -101,6 +120,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
         ctx.request.signal,
         ctx.request.deadlineAt,
       );
+      const waitStarted = performance.now();
       try {
         await ticket.wait();
       } catch (waitError) {
@@ -113,15 +133,19 @@ export function createWorkerDispatch(config: ResolvedConfig) {
         throw waitError;
       } finally {
         ticket.close();
+        metrics.queueWait.observe(
+          { model: metrics.model(ctx.model) },
+          (performance.now() - waitStarted) / 1000,
+        );
       }
-      return router.select(ctx, strategy);
+      return select();
     }
   }
 
   const chat: ChatDispatch = async (
     request: GatewayRequest,
     extensions,
-    traceparent,
+    trace,
     onDispatch,
     onRanking,
     reuse,
@@ -136,28 +160,41 @@ export function createWorkerDispatch(config: ResolvedConfig) {
       });
     const outputLimit = maxOutputTokens(request.body);
     const triedWorkerIds = new Set<string>();
-    let ranking: string[];
-    if (request.model === 'auto') {
-      const selection = selector.rank(
-        request.keyId,
-        request.priority,
-        analysis,
-        outputLimit,
-        (model) => {
-          const eligible = router.candidates({
-            request,
-            model,
-            triedWorkerIds,
-            attempt: 1,
+    const ranking = telemetry.stage('select', 'select_model', trace, (span) => {
+      const ranked = rankModels();
+      span.setAttribute('model', ranked[0]);
+      span.setAttribute('model.candidates', ranked.length);
+      return ranked;
+    });
+    function rankModels(): string[] {
+      if (request.model === 'auto') {
+        const selection = selector.rank(
+          request.keyId,
+          request.priority,
+          analysis,
+          outputLimit,
+          (model) => {
+            const eligible = router.candidates({
+              request,
+              model,
+              triedWorkerIds,
+              attempt: 1,
+            });
+            if (eligible.length)
+              return { live: registry.modelPerformance(model, eligible) };
+          },
+        );
+        onRanking?.(selection);
+        const ranked = selection.modelRanking.map(({ model }) => model);
+        if (ranked.length)
+          metrics.modelSelection.inc({
+            task: analysis.task,
+            priority: request.priority,
+            model: metrics.model(ranked[0]),
           });
-          if (eligible.length)
-            return { live: registry.modelPerformance(model, eligible) };
-        },
-      );
-      onRanking?.(selection);
-      ranking = selection.modelRanking.map(({ model }) => model);
-    } else {
-      ranking = [
+        return ranked;
+      }
+      return [
         models.resolveExplicit(
           request.model,
           request.keyId,
@@ -180,7 +217,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
             { ...request, signal },
             ranking,
             strategy,
-            traceparent,
+            trace,
             undefined,
             publish,
           ),
@@ -188,14 +225,14 @@ export function createWorkerDispatch(config: ResolvedConfig) {
       );
       return { ...value, coalesced };
     }
-    return execute(request, ranking, strategy, traceparent, onDispatch);
+    return execute(request, ranking, strategy, trace, onDispatch);
   };
 
   async function execute(
     request: GatewayRequest,
     ranking: string[],
     strategy: BaselineStrategy,
-    traceparent: string | undefined,
+    trace: Context | undefined,
     onDispatch: OnDispatch,
     onRoute?: (route: Route) => void,
   ): Promise<DispatchResult> {
@@ -213,7 +250,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
         const model = ranking[rank];
         try {
           return {
-            ...(await acquire(context(model, attempt), strategy)),
+            ...(await acquire(context(model, attempt), strategy, trace)),
             model,
           };
         } catch (error) {
@@ -224,6 +261,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
           )
             throw error;
           rank++;
+          metrics.failovers.inc({ kind: 'model' });
         }
       }
     }
@@ -239,7 +277,36 @@ export function createWorkerDispatch(config: ResolvedConfig) {
         if (request.signal.aborted) throw request.signal.reason;
         throw lastError ?? error;
       }
-      const { entry, release, model } = selection;
+      const { entry, model } = selection;
+      const span = telemetry.startSpan(
+        'upstream',
+        trace,
+        {
+          'worker.id': entry.config.id,
+          model,
+          'retry.attempt': attempt,
+          'gateway.stream': request.stream,
+        },
+        SpanKind.CLIENT,
+      );
+      let ended = false;
+      // Every exit path releases the lease exactly once; the attempt span and histogram follow it.
+      const release = (outcome: WorkerOutcome) => {
+        selection.release(outcome);
+        if (ended) return;
+        ended = true;
+        if (!outcome.cancelled)
+          metrics.upstream.observe(
+            { worker: entry.config.id },
+            outcome.latencyMs / 1000,
+          );
+        if (outcome.ttftMs !== undefined)
+          span.setAttribute('ttft_ms', outcome.ttftMs);
+        if (outcome.cancelled) span.setAttribute('gateway.cancelled', true);
+        if (outcome.failed) fail(span, { code: 'upstream_failure' });
+        span.end();
+      };
+      if (attempt > 1) metrics.failovers.inc({ kind: 'worker' });
       if (attempt > 1 && !budget.take()) {
         release({ cancelled: true, latencyMs: 0 });
         throw lastError;
@@ -281,7 +348,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
             model,
             body: request.body as ChatBody,
             requestId: request.id,
-            traceparent,
+            traceparent: telemetry.traceparent(span),
           },
           request.signal,
         );
@@ -321,6 +388,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
           throw error;
         const delay = backoff(attempt, Math.random, error.retryAfterMs);
         if (Date.now() + delay >= request.deadlineAt) throw error;
+        metrics.retries.inc({ reason: error.kind });
         await waitForRetry(delay, request.signal);
         continue;
       }
@@ -403,6 +471,7 @@ export function createWorkerDispatch(config: ResolvedConfig) {
     listModels,
     registry,
     coalescer,
+    queue,
     authorizeCached,
     close: () => {
       unsubscribe();
