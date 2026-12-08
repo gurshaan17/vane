@@ -307,6 +307,71 @@ export class MongoAccountStore implements AccountStore {
     );
   }
 
+  async listUsers(options: { limit: number; before?: string; email?: string }) {
+    const before =
+      options.before === undefined ? undefined : objectId(options.before);
+    if (options.before !== undefined && !before) return [];
+    const escaped = options.email?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const documents = await this.users
+      .find(
+        {
+          ...(before && { _id: { $lt: before } }),
+          // Emails are stored lowercased, so a lowercased needle suffices.
+          ...(escaped && { email: { $regex: escaped.toLowerCase() } }),
+        },
+        { projection: { holds: 0 } },
+      )
+      .sort({ _id: -1 })
+      .limit(options.limit)
+      .toArray();
+    return documents.map(toUser);
+  }
+
+  async setUserStatus(userId: string, status: UserStatus) {
+    const _id = objectId(userId);
+    if (!_id) return false;
+    return (
+      (await this.users.updateOne({ _id }, { $set: { status } }))
+        .matchedCount === 1
+    );
+  }
+
+  async setPasswordHash(userId: string, passwordHash: string) {
+    const _id = objectId(userId);
+    if (!_id) return false;
+    return (
+      (await this.users.updateOne({ _id }, { $set: { passwordHash } }))
+        .matchedCount === 1
+    );
+  }
+
+  async deleteUserSessions(userId: string) {
+    const _id = objectId(userId);
+    if (_id) await this.sessions.deleteMany({ userId: _id });
+  }
+
+  async adjustBalance(
+    userId: string,
+    delta: number,
+    entry: { at: Date; note?: string },
+  ) {
+    const _id = objectId(userId);
+    if (!_id) return undefined;
+    const document = await this.users.findOneAndUpdate(
+      { _id },
+      { $inc: { balance: delta } },
+      { returnDocument: 'after', projection: { balance: 1 } },
+    );
+    if (!document) return undefined;
+    await this.record(_id, {
+      ...entry,
+      delta,
+      reason: 'admin_adjustment',
+      balanceAfter: document.balance,
+    });
+    return document.balance;
+  }
+
   protected async record(userId: ObjectId, entry: NewLedgerEntry) {
     const document: LedgerDocument = { ...entry, _id: new ObjectId(), userId };
     await this.ledger.insertOne(document);

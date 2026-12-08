@@ -16,7 +16,7 @@ export interface UserRecord {
   balance: number;
 }
 
-export type LedgerReason = 'signup_grant' | 'request' | 'admin_grant';
+export type LedgerReason = 'signup_grant' | 'request' | 'admin_adjustment';
 
 /** One change to a balance. Charges are negative. */
 export interface LedgerEntry {
@@ -146,6 +146,28 @@ export interface AccountStore {
     before: Date,
     limit: number,
   ): Promise<Array<{ userId: string; hold: Hold }>>;
+
+  /** Newest first; `email` filters by substring, case-insensitively. */
+  listUsers(options: {
+    limit: number;
+    before?: string;
+    email?: string;
+  }): Promise<UserRecord[]>;
+  /** False when there is no such user. */
+  setUserStatus(userId: string, status: UserStatus): Promise<boolean>;
+  /** False when there is no such user. */
+  setPasswordHash(userId: string, passwordHash: string): Promise<boolean>;
+  /** Signs the user out everywhere. */
+  deleteUserSessions(userId: string): Promise<void>;
+  /**
+   * Add `delta` (negative to deduct) to a balance and record it. Returns the
+   * new balance, or undefined when there is no such user.
+   */
+  adjustBalance(
+    userId: string,
+    delta: number,
+    entry: { at: Date; note?: string },
+  ): Promise<number | undefined>;
 
   /** Newest first; `before` is the id of the last entry already seen. */
   listLedger(

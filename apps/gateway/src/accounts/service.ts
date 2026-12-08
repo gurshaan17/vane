@@ -16,6 +16,7 @@ import {
   type ApiKeyRecord,
   type LedgerEntry,
   type UserRecord,
+  type UserStatus,
 } from './store.js';
 import { TtlCache } from './ttl-cache.js';
 import { MICROS_PER_USD } from '../billing/pricing.js';
@@ -139,6 +140,31 @@ export function publicUser(user: UserRecord) {
     /** Spendable credit in micro-dollars (1,000,000 = $1). */
     balanceMicros: user.balance,
   };
+}
+
+/** Validated `limit` (1–200, default 50) and `before` cursor from a query. */
+function page(query: { limit?: unknown; before?: unknown }) {
+  const limit = query.limit === undefined ? 50 : Number(query.limit);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200)
+    throw new GatewayError(
+      400,
+      'invalid_request',
+      'limit must be an integer from 1 to 200',
+    );
+  const before = query.before;
+  if (
+    before !== undefined &&
+    (typeof before !== 'string' || !/^[a-f0-9]{24}$/.test(before))
+  )
+    throw new GatewayError(400, 'invalid_request', 'Invalid before cursor');
+  return { limit, before: before as string | undefined };
+}
+
+const userNotFound = () =>
+  new GatewayError(404, 'user_not_found', 'No such user');
+
+export function adminUser(user: UserRecord) {
+  return { ...publicUser(user), status: user.status };
 }
 
 export function publicEntry(entry: LedgerEntry) {
@@ -271,10 +297,14 @@ export class AccountService {
     return identity ?? undefined;
   }
 
-  /** Forget cached sessions and keys of one user, e.g. after an admin disables them. */
-  forgetUser(userId: string) {
-    this.sessions.deleteWhere((identity) => identity?.userId === userId);
-    this.keys.deleteWhere((identity) => identity?.userId === userId);
+  /**
+   * Forget cached sessions and keys after an admin changes a user. Everything
+   * goes: a disabled user's credentials are cached as unknown, with no user
+   * id to match them by. Admin changes are rare, so the refill is cheap.
+   */
+  forgetCredentials() {
+    this.sessions.clear();
+    this.keys.clear();
   }
 
   /**
@@ -361,21 +391,91 @@ export class AccountService {
     this.store.touchApiKey(apiKeyId, new Date(this.now())).catch(() => {});
   }
 
-  /** One page of the ledger, newest first, with the cursor for the next page. */
-  async usage(userId: string, query: { limit?: unknown; before?: unknown }) {
-    const limit = query.limit === undefined ? 50 : Number(query.limit);
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200)
+  // Administration (admin listener only).
+
+  async adminListUsers(query: {
+    limit?: unknown;
+    before?: unknown;
+    email?: unknown;
+  }) {
+    const { limit, before } = page(query);
+    const email = query.email;
+    if (
+      email !== undefined &&
+      (typeof email !== 'string' || email.length > 254)
+    )
+      throw new GatewayError(400, 'invalid_request', 'Invalid email filter');
+    const users = await this.store.listUsers({
+      limit,
+      before,
+      email: email?.trim() || undefined,
+    });
+    return {
+      users: users.map(adminUser),
+      next: users.length === limit ? users[users.length - 1].id : null,
+    };
+  }
+
+  async adminUser(userId: string) {
+    const user = await this.store.findUserById(userId);
+    if (!user) throw userNotFound();
+    const [keys, entries] = await Promise.all([
+      this.store.listApiKeys(userId),
+      this.store.listLedger(userId, { limit: 20 }),
+    ]);
+    return {
+      user: adminUser(user),
+      keys: keys.map(publicKey),
+      recentUsage: entries.map(publicEntry),
+    };
+  }
+
+  async adminAdjustCredits(userId: string, body: Record<string, unknown>) {
+    const { amountUsd, note } = body;
+    if (
+      typeof amountUsd !== 'number' ||
+      !Number.isFinite(amountUsd) ||
+      Math.abs(amountUsd) > 10_000
+    )
       throw new GatewayError(
         400,
         'invalid_request',
-        'limit must be an integer from 1 to 200',
+        'amountUsd must be a number from -10000 to 10000',
       );
-    const before = query.before;
-    if (
-      before !== undefined &&
-      (typeof before !== 'string' || !/^[a-f0-9]{24}$/.test(before))
-    )
-      throw new GatewayError(400, 'invalid_request', 'Invalid before cursor');
+    const delta = Math.round(amountUsd * MICROS_PER_USD);
+    if (delta === 0)
+      throw new GatewayError(400, 'invalid_request', 'amountUsd must not be 0');
+    if (note !== undefined && (typeof note !== 'string' || note.length > 200))
+      throw new GatewayError(
+        400,
+        'invalid_request',
+        'note must be a string of at most 200 characters',
+      );
+    const balance = await this.store.adjustBalance(userId, delta, {
+      at: new Date(this.now()),
+      ...(note?.trim() && { note: note.trim() }),
+    });
+    if (balance === undefined) throw userNotFound();
+    return { balanceMicros: balance, deltaMicros: delta };
+  }
+
+  async adminSetStatus(userId: string, status: UserStatus) {
+    if (!(await this.store.setUserStatus(userId, status))) throw userNotFound();
+    // Other gateway instances notice within the cache lifetime.
+    this.forgetCredentials();
+    return adminUser((await this.store.findUserById(userId))!);
+  }
+
+  async adminSetPassword(userId: string, password: unknown) {
+    const hash = await hashPassword(checkPassword(password, true));
+    if (!(await this.store.setPasswordHash(userId, hash))) throw userNotFound();
+    await this.store.deleteUserSessions(userId);
+    this.forgetCredentials();
+  }
+
+  /** One page of the ledger, newest first, with the cursor for the next page. */
+  async usage(userId: string, query: { limit?: unknown; before?: unknown }) {
+    const { limit, before } = page(query);
     const entries = await this.store.listLedger(userId, { limit, before });
     return {
       entries: entries.map(publicEntry),

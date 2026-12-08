@@ -1,16 +1,35 @@
-# Gateway serving every Gemini model in config/models/gemini.yaml as gemini/<name>.
-# Needs GEMINI_API_KEY and MONGODB_URI (from .env). Regenerate the catalog with `pnpm models:sync gemini`.
-# With no auth.keys the gateway runs open: anyone who can reach it spends your Gemini quota.
+# Gateway serving every Gemini model in config/models/gemini.yaml as gemini/<name>,
+# with self-service accounts: sign-up, API keys and pay-per-token credits.
+# Needs GEMINI_API_KEY, MONGODB_URI and KEY_ADMIN_SHA256 (from .env).
+# Regenerate the catalog with `pnpm models:sync gemini`.
 server:
   port: 8080
   adminPort: 8082
 include:
   - models/gemini.yaml
-# Accounts, API keys and credits (needs MONGODB_URI; MONGODB_DB overrides the name).
+# MongoDB for accounts (MONGODB_DB overrides the name).
 database:
   uriEnv: MONGODB_URI
   name: vane
   nameEnv: MONGODB_DB
+# Callers need an account API key, a session cookie or a key below; nothing is open.
+accounts:
+  signupGrantUsd: 1
+  session:
+    # Local development runs over plain HTTP. Remove this line behind HTTPS.
+    secureCookie: false
+billing:
+  # Accounts pay Google's list price (models[].pricing) plus 10%.
+  markup: 0.1
+auth:
+  keys:
+    # The operator's key: the admin plane (users, credits, stats) and the API, unbilled.
+    - id: admin
+      name: Operator
+      hashEnv: KEY_ADMIN_SHA256
+      roles: [admin, client]
+      allowedModels: ['*']
+      limits: { rpm: 600, tpm: 2000000, maxConcurrent: 32 }
 resilience:
   # Thinking models can spend well over 30 s before the first byte of a JSON reply.
   firstByteTimeoutMs: 90000

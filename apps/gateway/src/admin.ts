@@ -1,4 +1,4 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import type {
   AdminDecisions,
   AdminModel,
@@ -10,6 +10,8 @@ import { redactConfig } from './config.js';
 import { errorBody, GatewayError, normalizeError } from './errors.js';
 import { requestId } from './lifecycle.js';
 import type { Generation, Runtime } from './runtime.js';
+import type { AccountService } from './accounts/service.js';
+import { bodyObject } from './accounts/http.js';
 
 export function workerSnapshots(generation: Generation): AdminWorker[] {
   const { registry } = generation.dispatch;
@@ -146,5 +148,35 @@ export function createAdminApp(runtime: Runtime) {
     config: redactConfig(runtime.current.config),
   }));
   app.post('/admin/config/reload', async () => runtime.reload());
+  if (runtime.accounts) registerUserAdmin(app, runtime.accounts);
   return app;
+}
+
+type UserParams = { Params: { id: string } };
+
+/** Account administration: look up users, adjust credit, disable, reset passwords. */
+function registerUserAdmin(app: FastifyInstance, accounts: AccountService) {
+  app.get<{ Querystring: { limit?: string; before?: string; email?: string } }>(
+    '/admin/users',
+    async (request) => accounts.adminListUsers(request.query),
+  );
+  app.get<UserParams>('/admin/users/:id', async (request) =>
+    accounts.adminUser(request.params.id),
+  );
+  app.post<UserParams>('/admin/users/:id/credits', async (request) =>
+    accounts.adminAdjustCredits(request.params.id, bodyObject(request)),
+  );
+  app.post<UserParams>('/admin/users/:id/disable', async (request) => ({
+    user: await accounts.adminSetStatus(request.params.id, 'disabled'),
+  }));
+  app.post<UserParams>('/admin/users/:id/enable', async (request) => ({
+    user: await accounts.adminSetStatus(request.params.id, 'active'),
+  }));
+  app.post<UserParams>('/admin/users/:id/password', async (request, reply) => {
+    await accounts.adminSetPassword(
+      request.params.id,
+      bodyObject(request).password,
+    );
+    return reply.code(204).send();
+  });
 }

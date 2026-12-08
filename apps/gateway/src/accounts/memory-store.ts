@@ -6,6 +6,7 @@ import {
   type Hold,
   type LedgerEntry,
   type NewLedgerEntry,
+  type UserStatus,
   type SessionRecord,
   type UserRecord,
 } from './store.js';
@@ -20,7 +21,7 @@ function active(key: ApiKeyRecord & { revokedAt?: Date }): ApiKeyRecord {
 /** In-process store with the same semantics as MongoAccountStore, for tests. */
 export class MemoryAccountStore implements AccountStore {
   readonly users = new Map<string, UserRecord>();
-  readonly sessions = new Map<string, SessionRecord>();
+  readonly sessions = new Map<string, SessionRecord & { tokenHash: string }>();
   readonly apiKeys = new Map<string, ApiKeyRecord & { revokedAt?: Date }>();
   readonly ledger: LedgerEntry[] = [];
   readonly holds = new Map<string, Hold[]>();
@@ -84,6 +85,7 @@ export class MemoryAccountStore implements AccountStore {
     expiresAt: Date;
   }) {
     this.sessions.set(session.tokenHash, {
+      tokenHash: session.tokenHash,
       userId: session.userId,
       expiresAt: session.expiresAt,
     });
@@ -92,7 +94,7 @@ export class MemoryAccountStore implements AccountStore {
   async findSession(tokenHash: string) {
     const session = this.sessions.get(tokenHash);
     if (!session || session.expiresAt.getTime() <= this.now()) return undefined;
-    return { ...session };
+    return { userId: session.userId, expiresAt: session.expiresAt };
   }
 
   async deleteSession(tokenHash: string) {
@@ -201,5 +203,54 @@ export class MemoryAccountStore implements AccountStore {
         if (hold.at < before && stale.length < limit)
           stale.push({ userId, hold: { ...hold } });
     return stale;
+  }
+
+  async listUsers(options: { limit: number; before?: string; email?: string }) {
+    if (options.before !== undefined && !/^[a-f0-9]{24}$/.test(options.before))
+      return [];
+    const needle = options.email?.toLowerCase();
+    return [...this.users.values()]
+      .filter(
+        (user) =>
+          (options.before === undefined || user.id < options.before) &&
+          (!needle || user.email.includes(needle)),
+      )
+      .reverse()
+      .slice(0, options.limit)
+      .map((user) => ({ ...user }));
+  }
+
+  async setUserStatus(userId: string, status: UserStatus) {
+    const user = this.users.get(userId);
+    if (user) user.status = status;
+    return !!user;
+  }
+
+  async setPasswordHash(userId: string, passwordHash: string) {
+    const user = this.users.get(userId);
+    if (user) user.passwordHash = passwordHash;
+    return !!user;
+  }
+
+  async deleteUserSessions(userId: string) {
+    for (const [hash, session] of this.sessions)
+      if (session.userId === userId) this.sessions.delete(hash);
+  }
+
+  async adjustBalance(
+    userId: string,
+    delta: number,
+    entry: { at: Date; note?: string },
+  ) {
+    const user = this.users.get(userId);
+    if (!user) return undefined;
+    user.balance += delta;
+    this.record(userId, {
+      ...entry,
+      delta,
+      reason: 'admin_adjustment',
+      balanceAfter: user.balance,
+    });
+    return user.balance;
   }
 }

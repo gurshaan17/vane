@@ -230,4 +230,71 @@ export function accountStoreContract(
     const stale = await store.staleHolds(new Date(clock.now - 30_000), 10);
     expect(stale).toEqual([{ userId: user.id, hold: old }]);
   });
+
+  it('supports administration: listing, status, password, sessions, credit', async () => {
+    const make = (email: string) =>
+      store.createUser({
+        email,
+        passwordHash: 'h',
+        createdAt: new Date(),
+        grant: 100,
+      });
+    const ada = await make('ada@example.com');
+    const bob = await make('bob@example.org');
+    expect((await store.listUsers({ limit: 10 })).map((u) => u.id)).toEqual([
+      bob.id,
+      ada.id,
+    ]);
+    expect(
+      (await store.listUsers({ limit: 10, email: 'example.org' })).map(
+        (u) => u.id,
+      ),
+    ).toEqual([bob.id]);
+    // Filters are substrings, not patterns.
+    expect(await store.listUsers({ limit: 10, email: '.*' })).toEqual([]);
+    expect(
+      (await store.listUsers({ limit: 1, before: bob.id })).map((u) => u.id),
+    ).toEqual([ada.id]);
+
+    expect(await store.setUserStatus(ada.id, 'disabled')).toBe(true);
+    expect((await store.findUserById(ada.id))?.status).toBe('disabled');
+    expect(
+      await store.hold(ada.id, { id: 'x', amount: 1, at: new Date() }),
+    ).toBe(false);
+    expect(await store.setPasswordHash(ada.id, 'new')).toBe(true);
+    expect((await store.findUserById(ada.id))?.passwordHash).toBe('new');
+    expect(
+      await store.setUserStatus('000000000000000000000000', 'active'),
+    ).toBe(false);
+    expect(await store.setPasswordHash('bad', 'x')).toBe(false);
+
+    const session = (hash: string, userId: string) =>
+      store.createSession({
+        tokenHash: hash,
+        userId,
+        createdAt: new Date(clock.now),
+        expiresAt: new Date(clock.now + 60_000),
+      });
+    await session('1'.repeat(64), ada.id);
+    await session('2'.repeat(64), bob.id);
+    await store.deleteUserSessions(ada.id);
+    expect(await store.findSession('1'.repeat(64))).toBeUndefined();
+    expect(await store.findSession('2'.repeat(64))).toBeDefined();
+
+    expect(
+      await store.adjustBalance(bob.id, -150, { at: new Date(), note: 'fix' }),
+    ).toBe(-50);
+    const [entry] = await store.listLedger(bob.id, { limit: 1 });
+    expect(entry).toMatchObject({
+      delta: -150,
+      reason: 'admin_adjustment',
+      note: 'fix',
+      balanceAfter: -50,
+    });
+    expect(
+      await store.adjustBalance('000000000000000000000000', 1, {
+        at: new Date(),
+      }),
+    ).toBeUndefined();
+  });
 }

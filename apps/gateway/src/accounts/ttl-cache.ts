@@ -31,6 +31,10 @@ export class TtlCache<V> {
     this.entries.delete(key);
   }
 
+  clear() {
+    this.entries.clear();
+  }
+
   /** Remove every entry whose value matches. */
   deleteWhere(match: (value: V) => boolean) {
     for (const [key, entry] of this.entries)

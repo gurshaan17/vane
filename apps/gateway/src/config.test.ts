@@ -45,10 +45,13 @@ describe('configuration', () => {
     const path = fileURLToPath(
       new URL('../../../config/gateway.gemini.yaml', import.meta.url),
     );
-    const config = await loadConfig(path, {
+    const secrets = {
       GEMINI_API_KEY: 'test-key',
       MONGODB_URI: 'mongodb://localhost',
-    });
+      KEY_ADMIN_SHA256: 'a'.repeat(64),
+    };
+    const config = await loadConfig(path, secrets);
+    expect(config.accounts).toBeDefined();
     expect(config.database?.name).toBe('vane');
     expect(config.billing.markup).toBe(0.1);
     // Accounts can use only priced models; at least some are priced.
@@ -62,12 +65,10 @@ describe('configuration', () => {
       expect(model.id).not.toMatch(/preview|experimental|latest/);
       expect(worker.models[model.id]).toBe(model.id.slice('gemini/'.length));
     }
-    await expect(
-      loadConfig(path, { MONGODB_URI: 'mongodb://localhost' }),
-    ).rejects.toThrow(/environment variable GEMINI_API_KEY/);
-    await expect(
-      loadConfig(path, { GEMINI_API_KEY: 'test-key' }),
-    ).rejects.toThrow(/environment variable MONGODB_URI/);
+    for (const name of Object.keys(secrets))
+      await expect(
+        loadConfig(path, { ...secrets, [name]: undefined }),
+      ).rejects.toThrow(`environment variable ${name}`);
   });
   it('loads deployment with environment secrets and redacts all resolved values', async () => {
     const env = {

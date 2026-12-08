@@ -182,7 +182,7 @@ describe('account API', () => {
     const signup = await post('/account/signup', ADA);
     const [user] = store.users.values();
     user.status = 'disabled';
-    app.runtime.accounts!.forgetUser(user.id);
+    app.runtime.accounts!.forgetCredentials();
     const me = await app.inject({
       url: '/account/me',
       headers: { cookie: cookieOf(signup) },
