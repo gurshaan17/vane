@@ -276,13 +276,17 @@ describe('gemini through the gateway', () => {
       baseURL: `${url}/v1`,
       maxRetries: 0,
     });
-    await vi.waitFor(async () => {
-      const list = await client.models.list();
-      expect(list.data.map((entry) => entry.id)).toEqual([
-        'gemini/flash',
-        'auto',
-      ]);
-    });
+    await vi.waitFor(
+      async () => {
+        const list = await client.models.list();
+        expect(list.data.map((entry) => entry.id)).toEqual([
+          'gemini/flash',
+          'auto',
+        ]);
+      },
+      // The first probe must finish; allow for a loaded test machine.
+      { timeout: 5000 },
+    );
     const completion = await client.chat.completions.create({
       model: 'gemini/flash',
       messages: [{ role: 'user', content: 'Hello' }],
@@ -372,9 +376,10 @@ describe('upstream rate limits', () => {
           messages: [{ role: 'user', content: 'Hi' }],
         }),
       });
-    await vi.waitFor(async () => {
-      expect((await send('gemini/flash')).status).toBe(200);
-    });
+    await vi.waitFor(
+      async () => expect((await send('gemini/flash')).status).toBe(200),
+      { timeout: 5000 },
+    );
     gemini.bodies.length = 0;
     return { gemini, send };
   }

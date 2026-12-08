@@ -120,8 +120,9 @@ function gatewayRequest(
 it('queues saturated requests per model and dispatches them FIFO without exceeding capacity', async () => {
   const { worker, app, inFlight } = await appFixture({ queueTimeoutMs: 5000 });
   const first = app.inject(request('first'));
-  await vi.waitFor(() => expect(inFlight()).toBe(1));
-  expect(worker.arrivals).toEqual(['first']);
+  // The lease is taken before the request reaches the worker: wait for arrival.
+  await vi.waitFor(() => expect(worker.arrivals).toEqual(['first']));
+  expect(inFlight()).toBe(1);
   const second = app.inject(request('second'));
   await delay(5);
   const third = app.inject(request('third'));
