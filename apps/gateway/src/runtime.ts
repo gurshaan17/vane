@@ -16,6 +16,9 @@ import { GatewayMetrics } from './metrics.js';
 import { Telemetry } from './tracing.js';
 import { LoopMonitor } from './loop.js';
 import { Database } from './db.js';
+import { AccountService } from './accounts/service.js';
+import type { AccountStore } from './accounts/store.js';
+import { MongoAccountStore } from './accounts/mongo-store.js';
 
 export type WorkerDispatch = ReturnType<typeof createWorkerDispatch>;
 
@@ -51,6 +54,7 @@ const RESTART_ONLY: ReadonlyArray<readonly string[]> = [
   ['rateLimit', 'failMode'],
   ['cache', 'store'],
   ['database'],
+  ['accounts'],
 ];
 
 const at = (config: unknown, path: readonly string[]) =>
@@ -82,6 +86,8 @@ export interface RuntimeOptions {
   loop?: LoopMonitor;
   /** Defaults to a connection built from the database section, when present. */
   database?: Database;
+  /** Account persistence override (tests use the in-memory store, with no database). */
+  accountStore?: AccountStore;
   log?: {
     info(object: unknown, message: string): void;
     error(object: unknown, message: string): void;
@@ -107,6 +113,8 @@ export class Runtime {
   readonly loop: LoopMonitor;
   /** Present when the configuration has a database section. */
   readonly database?: Database;
+  /** Present when the configuration has an accounts section. */
+  readonly accounts?: AccountService;
 
   constructor(
     config: ResolvedConfig,
@@ -126,12 +134,18 @@ export class Runtime {
     );
     this.database =
       options.database ??
-      (config.database &&
-        new Database({
-          uri: config.database.uri,
-          name: config.database.name,
-          connectTimeoutMs: config.database.connectTimeoutMs,
-        }));
+      (config.database && !options.accountStore
+        ? new Database({
+            uri: config.database.uri,
+            name: config.database.name,
+            connectTimeoutMs: config.database.connectTimeoutMs,
+          })
+        : undefined);
+    const store =
+      options.accountStore ??
+      (this.database && new MongoAccountStore(this.database.db));
+    if (config.accounts && store)
+      this.accounts = new AccountService(store, config.accounts);
     this.cacheInjected = options.cacheStore !== undefined;
     this.cache =
       options.cacheStore ?? new MemoryCacheStore(cacheLimits(config));
@@ -171,7 +185,10 @@ export class Runtime {
     const generation: Generation = {
       version,
       config,
-      authenticator: new Authenticator(config.auth.keys),
+      authenticator: new Authenticator(config.auth.keys, {
+        // With accounts, callers without a key are refused rather than served openly.
+        closed: config.accounts !== undefined,
+      }),
       dispatch: createWorkerDispatch(config, this.telemetry),
       modelIds: new Set(config.models.map((model) => model.id)),
       cacheRevision: sha256(canonicalJson(config.models)).slice(0, 16),

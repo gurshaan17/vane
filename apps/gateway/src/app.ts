@@ -30,6 +30,8 @@ import { Runtime, type Generation } from './runtime.js';
 import { fail, type Telemetry } from './tracing.js';
 import type { LoopMonitor } from './loop.js';
 import type { Coalescer } from './coalescer.js';
+import { registerAccountRoutes } from './accounts/routes.js';
+import type { AccountStore } from './accounts/store.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -89,6 +91,8 @@ export interface AppOptions {
   logStream?: { write(line: string): void };
   /** Database override (tests use a throwaway database). */
   database?: import('./db.js').Database;
+  /** Account store override (tests use the in-memory store). */
+  accountStore?: AccountStore;
 }
 
 export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
@@ -101,6 +105,7 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     disableRequestLogging: true,
     bodyLimit: config.server.bodyLimitBytes,
     http: { maxHeaderSize: config.server.maxHeaderBytes },
+    trustProxy: config.server.trustProxy,
     requestIdHeader: false,
     genReqId: (request) => requestId(request.headers['x-request-id']),
     clientErrorHandler(error, socket) {
@@ -127,6 +132,7 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     telemetry: options.telemetry,
     loop: options.loop,
     database: options.database,
+    accountStore: options.accountStore,
     log: app.log,
   });
   const { telemetry, metrics } = runtime;
@@ -274,6 +280,7 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     reply.send(new GatewayError(404, 'not_found', 'Route not found'));
   });
   app.get('/healthz', async () => ({ ok: true }));
+  if (runtime.accounts) registerAccountRoutes(app, runtime.accounts);
 
   app.addHook('onReady', async () => {
     await runtime.start();

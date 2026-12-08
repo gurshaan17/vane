@@ -35,8 +35,11 @@ export class Authenticator {
   private readonly byHash = new Map<string, Principal>();
   readonly open: boolean;
 
-  constructor(keys: ResolvedConfig['auth']['keys']) {
-    this.open = keys.length === 0;
+  constructor(
+    keys: ResolvedConfig['auth']['keys'],
+    options: { closed?: boolean } = {},
+  ) {
+    this.open = keys.length === 0 && !options.closed;
     for (const key of keys)
       this.byHash.set(key.hash.toLowerCase(), {
         keyId: key.id,

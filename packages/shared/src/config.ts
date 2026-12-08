@@ -103,6 +103,11 @@ export const gatewayConfigSchema = z
         maxHeaders: integer.default(100),
         defaultTimeoutMs: integer.default(120000),
         shutdownGraceMs: integer.default(30000),
+        /**
+         * Take the client address from X-Forwarded-For. Enable only behind a
+         * reverse proxy that sets it; otherwise clients can spoof their address.
+         */
+        trustProxy: z.boolean().default(false),
       })
       .strict()
       .default({}),
@@ -121,6 +126,36 @@ export const gatewayConfigSchema = z
         /** Optional variable that overrides `name` when set and non-empty. */
         nameEnv: envName.optional(),
         connectTimeoutMs: integer.default(10000),
+      })
+      .strict()
+      .optional(),
+    /**
+     * Self-service accounts: email and password sign-up, sessions, API keys
+     * and credits. Needs the database section. Absent: no accounts.
+     */
+    accounts: z
+      .object({
+        session: z
+          .object({
+            ttlHours: integer.default(168),
+            cookieName: z
+              .string()
+              .regex(/^[A-Za-z0-9_-]{1,64}$/, 'Expected a cookie name')
+              .default('vane_session'),
+            /** Send the cookie over HTTPS only. Turn off only for local HTTP development. */
+            secureCookie: z.boolean().default(true),
+          })
+          .strict()
+          .default({}),
+        /** Sign-up and login attempt limits, counted per client address and per email. */
+        attempts: z
+          .object({
+            signupsPerIpPerHour: integer.default(5),
+            loginsPerIpPer15Min: integer.default(30),
+            failedLoginsPerEmailPer15Min: integer.default(10),
+          })
+          .strict()
+          .default({}),
       })
       .strict()
       .optional(),
@@ -342,6 +377,8 @@ export const gatewayConfigSchema = z
           );
       }),
     );
+    if (config.accounts && !config.database)
+      issue(['accounts'], 'Accounts need the database section');
     if (config.server.port === config.server.adminPort)
       issue(['server', 'adminPort'], 'Must differ from public port');
     if (config.resilience.breaker.maxOpenMs < config.resilience.breaker.openMs)
