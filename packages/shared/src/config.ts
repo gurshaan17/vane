@@ -70,7 +70,11 @@ export const workerConfigSchema = z
   .strict();
 const keySchema = z
   .object({
-    id,
+    // `user:` names account principals; configured keys may not use it.
+    id: id.refine(
+      (value) => !value.startsWith('user:'),
+      'The user: prefix is reserved for accounts',
+    ),
     name: id,
     hashEnv: envName,
     roles: z.array(z.enum(['client', 'bench', 'admin'])).nonempty(),
@@ -147,6 +151,16 @@ export const gatewayConfigSchema = z
           })
           .strict()
           .default({}),
+        /** Per-account limits, shared by the account's API keys and its playground session. */
+        limits: z
+          .object({
+            rpm: integer.default(60),
+            tpm: integer.default(100000),
+            maxConcurrent: integer.default(4),
+          })
+          .strict()
+          .default({}),
+        maxKeysPerUser: integer.max(100).default(10),
         /** Sign-up and login attempt limits, counted per client address and per email. */
         attempts: z
           .object({

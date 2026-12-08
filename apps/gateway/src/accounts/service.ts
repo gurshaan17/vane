@@ -11,24 +11,82 @@ import {
 } from './password.js';
 import {
   EmailTakenError,
+  KeyLimitError,
   type AccountStore,
+  type ApiKeyRecord,
   type UserRecord,
 } from './store.js';
 import { TtlCache } from './ttl-cache.js';
 
 export type AccountsConfig = NonNullable<ResolvedConfig['accounts']>;
 
-/** The signed-in user behind a session (or, later, an API key). */
+/** The signed-in user behind a session or an API key. */
 export interface AccountIdentity {
   userId: string;
   email: string;
+  /** Set when the caller used an API key rather than a session. */
+  apiKeyId?: string;
 }
 
 const HOUR_MS = 3_600_000;
 const QUARTER_HOUR_MS = 900_000;
 /** How long a resolved session is trusted before the database is asked again. */
 export const SESSION_CACHE_MS = 30_000;
+/** Unknown keys are remembered for less time, so a new key works quickly everywhere. */
+const UNKNOWN_KEY_CACHE_MS = 5_000;
+/** lastUsedAt is written at most this often per key. */
+const TOUCH_INTERVAL_MS = 60_000;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export const KEY_PREFIX = 'vane_sk_';
+const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+const KEY_BODY = 43;
+/** The shape of an account API key; anything else is never looked up. */
+export const ACCOUNT_KEY = new RegExp(
+  `^${KEY_PREFIX}[0-9A-Za-z]{${KEY_BODY}}$`,
+);
+
+/** 43 base62 characters: about 256 bits, drawn without modulo bias. */
+export function generateApiKey() {
+  let body = '';
+  while (body.length < KEY_BODY)
+    for (const byte of randomBytes(64)) {
+      // 248 = 4 × 62: bytes above it would favour the first characters.
+      if (byte < 248 && body.length < KEY_BODY) body += BASE62[byte % 62];
+    }
+  return KEY_PREFIX + body;
+}
+
+export function keyName(value: unknown) {
+  if (value === undefined) return 'API key';
+  if (typeof value !== 'string')
+    throw new GatewayError(400, 'invalid_request', 'Key name must be a string');
+  const name = value.trim();
+  if (
+    !name ||
+    name.length > 64 ||
+    [...name].some((char) => char < ' ' || char === '\u007f')
+  )
+    throw new GatewayError(
+      400,
+      'invalid_request',
+      'Key name must be 1 to 64 characters, without control characters',
+    );
+  return name;
+}
+
+export function publicKey(key: ApiKeyRecord) {
+  return {
+    id: key.id,
+    name: key.name,
+    prefix: key.prefix,
+    createdAt: key.createdAt.toISOString(),
+    lastUsedAt: key.lastUsedAt?.toISOString() ?? null,
+  };
+}
+
+const keyNotFound = () =>
+  new GatewayError(404, 'key_not_found', 'No such API key');
 
 export const sha256 = (value: string) =>
   createHash('sha256').update(value, 'utf8').digest('hex');
@@ -83,6 +141,8 @@ export function publicUser(user: UserRecord) {
 export class AccountService {
   private readonly attempts: AttemptLimiter;
   private readonly sessions: TtlCache<AccountIdentity | null>;
+  private readonly keys: TtlCache<AccountIdentity | null>;
+  private readonly touched: TtlCache<true>;
 
   constructor(
     readonly store: AccountStore,
@@ -91,6 +151,8 @@ export class AccountService {
   ) {
     this.attempts = new AttemptLimiter(100_000, now);
     this.sessions = new TtlCache(SESSION_CACHE_MS, 10_000, now);
+    this.keys = new TtlCache(SESSION_CACHE_MS, 10_000, now);
+    this.touched = new TtlCache(TOUCH_INTERVAL_MS, 10_000, now);
   }
 
   async signup(input: { email: unknown; password: unknown }, ip: string) {
@@ -187,9 +249,80 @@ export class AccountService {
     return identity ?? undefined;
   }
 
-  /** Forget cached sessions of one user, e.g. after an admin disables them. */
+  /** Forget cached sessions and keys of one user, e.g. after an admin disables them. */
   forgetUser(userId: string) {
     this.sessions.deleteWhere((identity) => identity?.userId === userId);
+    this.keys.deleteWhere((identity) => identity?.userId === userId);
+  }
+
+  /**
+   * The active user behind an account API key, by the key's SHA-256. Cached
+   * briefly; revoking a key on this instance takes effect at once.
+   */
+  async apiKey(hash: string): Promise<AccountIdentity | undefined> {
+    const cached = this.keys.get(hash);
+    if (cached !== undefined) {
+      if (cached) this.touch(cached.apiKeyId!);
+      return cached ?? undefined;
+    }
+    const key = await this.store.findApiKeyByHash(hash);
+    const user = key && (await this.store.findUserById(key.userId));
+    const identity =
+      key && user?.status === 'active'
+        ? { userId: user.id, email: user.email, apiKeyId: key.id }
+        : null;
+    this.keys.set(
+      hash,
+      identity,
+      identity ? SESSION_CACHE_MS : UNKNOWN_KEY_CACHE_MS,
+    );
+    if (identity) this.touch(identity.apiKeyId);
+    return identity ?? undefined;
+  }
+
+  async listKeys(userId: string) {
+    return (await this.store.listApiKeys(userId)).map(publicKey);
+  }
+
+  /** Returns the full key once; only its hash is stored. */
+  async createKey(userId: string, name: unknown) {
+    const secret = generateApiKey();
+    const hash = sha256(secret);
+    try {
+      const key = await this.store.createApiKey(
+        {
+          userId,
+          name: keyName(name),
+          prefix: secret.slice(0, KEY_PREFIX.length + 4),
+          hash,
+          createdAt: new Date(this.now()),
+        },
+        this.config.maxKeysPerUser,
+      );
+      // This instance may have cached the hash as unknown; it is known now.
+      this.keys.delete(hash);
+      return { key: publicKey(key), secret };
+    } catch (error) {
+      if (error instanceof KeyLimitError)
+        throw new GatewayError(
+          409,
+          'key_limit_reached',
+          `An account can have at most ${this.config.maxKeysPerUser} active API keys; revoke one first`,
+        );
+      throw error;
+    }
+  }
+
+  async renameKey(userId: string, id: string, name: unknown) {
+    const key = await this.store.renameApiKey(userId, id, keyName(name));
+    if (!key) throw keyNotFound();
+    return publicKey(key);
+  }
+
+  async revokeKey(userId: string, id: string) {
+    const key = await this.store.revokeApiKey(userId, id, new Date(this.now()));
+    if (!key) throw keyNotFound();
+    this.keys.delete(key.hash);
   }
 
   async user(userId: string) {
@@ -197,6 +330,13 @@ export class AccountService {
     if (!user) throw new GatewayError(401, 'not_signed_in', 'Not signed in');
     if (user.status !== 'active') throw accountDisabled();
     return user;
+  }
+
+  /** Record use at most once a minute per key; failures only cost the timestamp. */
+  private touch(apiKeyId: string) {
+    if (this.touched.get(apiKeyId)) return;
+    this.touched.set(apiKeyId, true);
+    this.store.touchApiKey(apiKeyId, new Date(this.now())).catch(() => {});
   }
 
   get sessionMaxAgeSeconds() {

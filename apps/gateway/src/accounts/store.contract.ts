@@ -1,5 +1,5 @@
 import { beforeEach, expect, it } from 'vitest';
-import { EmailTakenError, type AccountStore } from './store.js';
+import { EmailTakenError, KeyLimitError, type AccountStore } from './store.js';
 
 /**
  * Behaviour every AccountStore must share. `make` returns a fresh, empty store
@@ -74,5 +74,64 @@ export function accountStoreContract(
     clock.now += 10_000;
     expect(await store.findSession('b'.repeat(64))).toBeUndefined();
     expect(await store.findSession('c'.repeat(64))).toBeUndefined();
+  });
+
+  it('manages API keys per user, hiding revoked ones', async () => {
+    const ada = await store.createUser({
+      email: 'ada@example.com',
+      passwordHash: 'h',
+      createdAt: new Date(),
+    });
+    const bob = await store.createUser({
+      email: 'bob@example.com',
+      passwordHash: 'h',
+      createdAt: new Date(),
+    });
+    const key = (n: number, userId = ada.id) => ({
+      userId,
+      name: `key ${n}`,
+      prefix: `vane_sk_${n}`,
+      hash: String(n).repeat(64).slice(0, 64),
+      createdAt: new Date(1000 * n),
+    });
+    const first = await store.createApiKey(key(1), 2);
+    const second = await store.createApiKey(key(2), 2);
+    await expect(store.createApiKey(key(3), 2)).rejects.toBeInstanceOf(
+      KeyLimitError,
+    );
+    expect(first).toMatchObject({ ...key(1), id: expect.any(String) });
+    expect((await store.listApiKeys(ada.id)).map((k) => k.id)).toEqual([
+      second.id,
+      first.id,
+    ]);
+    expect(await store.findApiKeyByHash(first.hash)).toEqual(first);
+
+    expect(
+      await store.renameApiKey(bob.id, first.id, 'stolen'),
+    ).toBeUndefined();
+    expect(
+      await store.revokeApiKey(bob.id, first.id, new Date()),
+    ).toBeUndefined();
+    expect((await store.renameApiKey(ada.id, first.id, 'renamed'))?.name).toBe(
+      'renamed',
+    );
+    await store.touchApiKey(first.id, new Date(5000));
+    expect((await store.findApiKeyByHash(first.hash))?.lastUsedAt).toEqual(
+      new Date(5000),
+    );
+
+    const revoked = await store.revokeApiKey(ada.id, first.id, new Date());
+    expect(revoked?.hash).toBe(first.hash);
+    expect(await store.findApiKeyByHash(first.hash)).toBeUndefined();
+    expect(
+      await store.revokeApiKey(ada.id, first.id, new Date()),
+    ).toBeUndefined();
+    expect(await store.renameApiKey(ada.id, first.id, 'x')).toBeUndefined();
+    expect((await store.listApiKeys(ada.id)).map((k) => k.id)).toEqual([
+      second.id,
+    ]);
+    // Revoked keys free their slot.
+    await store.createApiKey(key(4), 2);
+    expect(await store.listApiKeys('not-an-id')).toEqual([]);
   });
 }

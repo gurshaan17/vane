@@ -105,6 +105,29 @@ export class Telemetry {
     );
   }
 
+  /** Like stage, for a stage that waits on I/O such as a database lookup. */
+  async stageAsync<T>(
+    stage: Stage,
+    spanName: string,
+    parent: Context | undefined,
+    fn: (span: Span) => Promise<T>,
+  ): Promise<T> {
+    const span = this.startSpan(spanName, parent);
+    const started = process.hrtime.bigint();
+    try {
+      return await fn(span);
+    } catch (error) {
+      fail(span, error);
+      throw error;
+    } finally {
+      this.metrics.observeStage(
+        stage,
+        Number(process.hrtime.bigint() - started) / 1e9,
+      );
+      span.end();
+    }
+  }
+
   /** Time a synchronous pipeline stage into the overhead histogram and a child span. */
   stage<T>(
     stage: Stage,

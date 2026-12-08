@@ -9,6 +9,8 @@ import {
 } from './http.js';
 import { publicUser, type AccountService } from './service.js';
 
+type KeyParams = { Params: { id: string } };
+
 /** Public account routes under /account. Sessions travel in an httpOnly cookie. */
 export function registerAccountRoutes(
   app: FastifyInstance,
@@ -51,5 +53,28 @@ export function registerAccountRoutes(
   app.get('/account/me', async (request) => {
     const { userId } = await requireSession(accounts, request);
     return { user: publicUser(await accounts.user(userId)) };
+  });
+
+  app.get('/account/keys', async (request) => {
+    const { userId } = await requireSession(accounts, request);
+    return { keys: await accounts.listKeys(userId) };
+  });
+
+  app.post('/account/keys', async (request, reply) => {
+    const { userId } = await requireSession(accounts, request);
+    const { name } = bodyObject(request);
+    return reply.code(201).send(await accounts.createKey(userId, name));
+  });
+
+  app.patch<KeyParams>('/account/keys/:id', async (request) => {
+    const { userId } = await requireSession(accounts, request);
+    const { name } = bodyObject(request);
+    return { key: await accounts.renameKey(userId, request.params.id, name) };
+  });
+
+  app.delete<KeyParams>('/account/keys/:id', async (request, reply) => {
+    const { userId } = await requireSession(accounts, request);
+    await accounts.revokeKey(userId, request.params.id);
+    return reply.code(204).send();
   });
 }

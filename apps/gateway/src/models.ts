@@ -1,6 +1,9 @@
 import type { ModelSpec, TaskAnalysis } from '@gateway/shared';
 import { GatewayError } from './errors.js';
 
+/** Key ids of account principals; configuration keys cannot use this prefix. */
+const ACCOUNT_PREFIX = 'user:';
+
 interface KeyLimit {
   id: string;
   allowedModels: readonly string[];
@@ -15,6 +18,8 @@ export class ModelRegistry {
   constructor(
     readonly all: readonly ModelSpec[],
     keys: readonly KeyLimit[] = [],
+    /** Models open to account principals (`user:` key ids); undefined means all. */
+    private readonly accountModels?: ReadonlySet<string>,
   ) {
     for (const model of all) {
       this.byName.set(model.id, model);
@@ -37,6 +42,7 @@ export class ModelRegistry {
 
   /** Undefined means every configured model is permitted. */
   permitted(keyId: string): ReadonlySet<string> | undefined {
+    if (keyId.startsWith(ACCOUNT_PREFIX)) return this.accountModels;
     if (!this.keysConfigured) return undefined;
     // An unknown key is denied rather than treated as unrestricted.
     if (!this.limits.has(keyId)) return new Set();

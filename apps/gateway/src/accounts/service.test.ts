@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { accountsConfig } from './test-config.js';
 import { MemoryAccountStore } from './memory-store.js';
-import { AccountService, SESSION_CACHE_MS } from './service.js';
+import {
+  ACCOUNT_KEY,
+  AccountService,
+  SESSION_CACHE_MS,
+  generateApiKey,
+} from './service.js';
 
 function setup() {
   const clock = { now: 1_000_000 };
@@ -48,5 +53,16 @@ describe('account sessions', () => {
     const { service } = setup();
     expect(await service.session('x'.repeat(43))).toBeUndefined();
     expect(await service.session('x'.repeat(43))).toBeUndefined();
+  });
+});
+
+describe('API key generation', () => {
+  it('produces distinct keys of the documented shape', () => {
+    const keys = new Set(Array.from({ length: 200 }, generateApiKey));
+    expect(keys.size).toBe(200);
+    for (const key of keys) expect(key).toMatch(ACCOUNT_KEY);
+    // Every base62 character shows up across 200 keys of 43 characters.
+    const seen = new Set([...keys].map((key) => key.slice(8)).join(''));
+    expect(seen.size).toBe(62);
   });
 });

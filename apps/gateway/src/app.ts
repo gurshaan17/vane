@@ -31,6 +31,7 @@ import { fail, type Telemetry } from './tracing.js';
 import type { LoopMonitor } from './loop.js';
 import type { Coalescer } from './coalescer.js';
 import { registerAccountRoutes } from './accounts/routes.js';
+import { authenticateRequest } from './accounts/principal.js';
 import type { AccountStore } from './accounts/store.js';
 
 declare module 'fastify' {
@@ -239,11 +240,17 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     // Authenticate before the body is read, so rejected callers cost no parsing or upstream work.
     const admin = path === '/admin' || path.startsWith('/admin/');
     if (admin || api) {
-      const principal = telemetry.stage(
+      const principal = await telemetry.stageAsync(
         'auth',
         'auth',
         request.traceContext ?? undefined,
-        () => generation.authenticator.authenticate(request.headers),
+        () =>
+          authenticateRequest(
+            generation.authenticator,
+            // The admin plane on this port takes configured keys only.
+            admin ? undefined : runtime.accounts,
+            request,
+          ),
       );
       request.principal = principal;
       lifecycle.keyId = principal.keyId;

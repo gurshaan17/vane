@@ -12,7 +12,17 @@ export interface Principal {
   defaultPriority?: Priority;
   /** Undefined only in open mode, where no per-key limits apply. */
   limits?: { rpm: number; tpm: number; maxConcurrent: number };
+  /** Set for a self-service account, signed in by API key or session. */
+  account?: {
+    userId: string;
+    email: string;
+    via: 'api_key' | 'session';
+    apiKeyId?: string;
+  };
 }
+
+/** Principal key ids of accounts: limits, statistics and caches are per account. */
+export const accountKeyId = (userId: string) => `user:${userId}`;
 
 /** Used only when no keys are configured (local development). */
 export const ANONYMOUS: Principal = Object.freeze({
@@ -24,7 +34,7 @@ export function hashKey(key: string) {
   return createHash('sha256').update(key, 'utf8').digest('hex');
 }
 
-const unauthorized = (message: string) =>
+export const unauthorized = (message: string) =>
   new GatewayError(401, 'invalid_api_key', message);
 
 /**
@@ -51,14 +61,27 @@ export class Authenticator {
 
   authenticate(headers: IncomingHttpHeaders): Principal {
     if (this.open) return ANONYMOUS;
-    const header = headers.authorization;
-    if (typeof header !== 'string')
+    const token = this.token(headers);
+    if (token === undefined)
       throw unauthorized('Missing API key; use Authorization: Bearer <key>');
-    const match = /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(header);
-    if (!match) throw unauthorized('Malformed Authorization header');
-    const principal = this.byHash.get(hashKey(match[1]));
+    const principal = this.lookup(hashKey(token));
     if (!principal) throw unauthorized('Invalid API key');
     return principal;
+  }
+
+  /** The bearer token, undefined without an Authorization header. */
+  token(headers: IncomingHttpHeaders): string | undefined {
+    const header = headers.authorization;
+    if (header === undefined) return undefined;
+    const match =
+      typeof header === 'string' && /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(header);
+    if (!match) throw unauthorized('Malformed Authorization header');
+    return match[1];
+  }
+
+  /** A configured key by its SHA-256 hash. */
+  lookup(hash: string): Principal | undefined {
+    return this.byHash.get(hash.toLowerCase());
   }
 }
 

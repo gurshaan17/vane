@@ -19,6 +19,24 @@ export interface SessionRecord {
   expiresAt: Date;
 }
 
+export interface ApiKeyRecord {
+  id: string;
+  userId: string;
+  name: string;
+  /** The first characters of the key, shown so users can tell keys apart. */
+  prefix: string;
+  /** SHA-256 of the full key; the key itself is never stored. */
+  hash: string;
+  createdAt: Date;
+  lastUsedAt?: Date;
+}
+
+export class KeyLimitError extends Error {
+  constructor() {
+    super('Too many active API keys');
+  }
+}
+
 export class EmailTakenError extends Error {
   constructor() {
     super('Email already registered');
@@ -44,4 +62,27 @@ export interface AccountStore {
   /** Expired sessions are never returned, even before the database removes them. */
   findSession(tokenHash: string): Promise<SessionRecord | undefined>;
   deleteSession(tokenHash: string): Promise<void>;
+
+  /** Throws KeyLimitError when the user already has `maxActive` active keys. */
+  createApiKey(
+    key: Omit<ApiKeyRecord, 'id' | 'lastUsedAt'>,
+    maxActive: number,
+  ): Promise<ApiKeyRecord>;
+  /** Active keys only, newest first. */
+  listApiKeys(userId: string): Promise<ApiKeyRecord[]>;
+  /** An active key by hash; revoked keys are never returned. */
+  findApiKeyByHash(hash: string): Promise<ApiKeyRecord | undefined>;
+  /** Undefined when the user has no such active key. */
+  renameApiKey(
+    userId: string,
+    id: string,
+    name: string,
+  ): Promise<ApiKeyRecord | undefined>;
+  /** Returns the revoked key, or undefined when the user has no such active key. */
+  revokeApiKey(
+    userId: string,
+    id: string,
+    at: Date,
+  ): Promise<ApiKeyRecord | undefined>;
+  touchApiKey(id: string, at: Date): Promise<void>;
 }
