@@ -34,7 +34,57 @@ export interface WorkerAdapter {
   listModels(signal: AbortSignal): Promise<string[]>;
   health(signal: AbortSignal): Promise<{ ok: boolean; latencyMs: number }>;
   metrics?(signal: AbortSignal): Promise<{ queueDepth?: number }>;
+  /**
+   * Health and served models in one round trip, for backends without a
+   * separate health route. When present the registry probes with this alone.
+   */
+  probe?(
+    signal: AbortSignal,
+  ): Promise<{ ok: boolean; latencyMs: number; models: string[] }>;
   close(): Promise<void>;
+}
+
+/** Where an OpenAI-compatible backend keeps its routes and what it reports. */
+interface BackendProfile {
+  chatPath: string;
+  modelsPath: string;
+  /** JSON `{ ok: true }` route; absent: a successful model listing is the health signal. */
+  healthPath?: string;
+  /** Prometheus text exposing `mock_waiting_requests`. */
+  metricsPath?: string;
+  /** Prefix the backend puts on listed model IDs but not on request model names. */
+  listedModelPrefix?: string;
+  /** Ask for the final usage chunk on streams so token quotas use actual counts. */
+  requestStreamUsage: boolean;
+}
+const profiles = {
+  mock: {
+    chatPath: '/v1/chat/completions',
+    modelsPath: '/v1/models',
+    healthPath: '/health',
+    metricsPath: '/metrics',
+    requestStreamUsage: false,
+  },
+  // Google's OpenAI-compatible surface: baseUrl ends in /v1beta/openai.
+  gemini: {
+    chatPath: '/chat/completions',
+    modelsPath: '/models',
+    listedModelPrefix: 'models/',
+    requestStreamUsage: true,
+  },
+} satisfies Record<string, BackendProfile>;
+
+export function createWorkerAdapter(
+  worker: ResolvedConfig['workers'][number],
+  timeouts: Pick<
+    ResolvedConfig['resilience'],
+    'connectTimeoutMs' | 'firstByteTimeoutMs'
+  >,
+): WorkerAdapter {
+  if (worker.backend === 'mock') return new MockWorkerAdapter(worker, timeouts);
+  if (worker.backend === 'gemini')
+    return new OpenAICompatibleAdapter(worker, timeouts, profiles.gemini);
+  throw new Error(`The ${worker.backend} backend is not implemented`);
 }
 
 export class UpstreamError extends GatewayError {
@@ -68,13 +118,15 @@ const modelList = z.object({
   data: z.array(z.object({ id: z.string().min(1) })),
 });
 
-/** OpenAI-compatible transport for the mock worker; one keep-alive pool per worker. */
-export class MockWorkerAdapter implements WorkerAdapter {
+/** OpenAI-compatible transport; one keep-alive pool per worker. */
+export class OpenAICompatibleAdapter implements WorkerAdapter {
   private readonly pool: Pool;
   private readonly probePool: Pool;
   private readonly basePath: string;
   private closing?: Promise<void>;
   private readonly firstByteTimeoutMs: number;
+  readonly metrics?: WorkerAdapter['metrics'];
+  readonly probe?: WorkerAdapter['probe'];
 
   constructor(
     private readonly worker: ResolvedConfig['workers'][number],
@@ -82,7 +134,10 @@ export class MockWorkerAdapter implements WorkerAdapter {
       ResolvedConfig['resilience'],
       'connectTimeoutMs' | 'firstByteTimeoutMs'
     >,
+    private readonly profile: BackendProfile,
   ) {
+    if (profile.metricsPath) this.metrics = (signal) => this.queueDepth(signal);
+    if (!profile.healthPath) this.probe = (signal) => this.probeModels(signal);
     this.firstByteTimeoutMs = timeouts.firstByteTimeoutMs;
     const url = new URL(worker.baseUrl);
     this.basePath = url.pathname.replace(/\/+$/, '');
@@ -133,6 +188,12 @@ export class MockWorkerAdapter implements WorkerAdapter {
         const payload = { ...request.body };
         delete payload.gateway;
         payload.model = this.worker.models[request.model];
+        if (
+          streaming &&
+          this.profile.requestStreamUsage &&
+          payload.stream_options === undefined
+        )
+          payload.stream_options = { include_usage: true };
         body = JSON.stringify(payload);
         headers['content-type'] = 'application/json';
       }
@@ -241,7 +302,7 @@ export class MockWorkerAdapter implements WorkerAdapter {
         'server_error',
       );
     return (await this.request(
-      '/v1/chat/completions',
+      this.profile.chatPath,
       signal,
       request,
       true,
@@ -265,11 +326,7 @@ export class MockWorkerAdapter implements WorkerAdapter {
         'invalid_request',
         'Streaming is not implemented yet',
       );
-    const response = await this.request(
-      '/v1/chat/completions',
-      signal,
-      request,
-    );
+    const response = await this.request(this.profile.chatPath, signal, request);
     const parsed = jsonObject.safeParse(response.body);
     if (!parsed.success) throw new UpstreamError('stream', false);
     const body = parsed.data;
@@ -279,17 +336,28 @@ export class MockWorkerAdapter implements WorkerAdapter {
   }
 
   async listModels(signal: AbortSignal): Promise<string[]> {
-    const response = await this.request('/v1/models', signal);
+    const response = await this.request(this.profile.modelsPath, signal);
     const parsed = modelList.safeParse(response.body);
     if (!parsed.success) throw new UpstreamError('stream', false);
-    return [...new Set(parsed.data.data.map((model) => model.id))];
+    const prefix = this.profile.listedModelPrefix;
+    return [
+      ...new Set(
+        parsed.data.data.map(({ id }) =>
+          prefix && id.startsWith(prefix) ? id.slice(prefix.length) : id,
+        ),
+      ),
+    ];
   }
 
   async health(signal: AbortSignal) {
     const startedAt = performance.now();
     try {
+      if (!this.profile.healthPath) {
+        await this.listModels(signal);
+        return { ok: true, latencyMs: performance.now() - startedAt };
+      }
       // Mock /health speaks JSON; malformed responses count as failed probes.
-      const response = await this.request('/health', signal);
+      const response = await this.request(this.profile.healthPath, signal);
       const body = jsonObject.safeParse(response.body);
       return {
         ok: body.success && body.data.ok === true,
@@ -301,9 +369,16 @@ export class MockWorkerAdapter implements WorkerAdapter {
     }
   }
 
-  async metrics(signal: AbortSignal) {
+  /** One listing call answers both questions; a failure rejects like a failed listing. */
+  private async probeModels(signal: AbortSignal) {
+    const startedAt = performance.now();
+    const models = await this.listModels(signal);
+    return { ok: true, latencyMs: performance.now() - startedAt, models };
+  }
+
+  private async queueDepth(signal: AbortSignal) {
     const response = await this.request(
-      '/metrics',
+      this.profile.metricsPath!,
       signal,
       undefined,
       false,
@@ -323,5 +398,18 @@ export class MockWorkerAdapter implements WorkerAdapter {
       this.pool.close(),
       this.probePool.close(),
     ]).then(() => undefined));
+  }
+}
+
+/** The local mock worker: `/v1` routes, a JSON health route and queue metrics. */
+export class MockWorkerAdapter extends OpenAICompatibleAdapter {
+  constructor(
+    worker: ResolvedConfig['workers'][number],
+    timeouts: Pick<
+      ResolvedConfig['resilience'],
+      'connectTimeoutMs' | 'firstByteTimeoutMs'
+    >,
+  ) {
+    super(worker, timeouts, profiles.mock);
   }
 }

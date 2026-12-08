@@ -1,6 +1,6 @@
 import type { WorkerState } from '@gateway/shared';
 import type { ResolvedConfig } from './config.js';
-import { MockWorkerAdapter, type WorkerAdapter } from './adapter.js';
+import { createWorkerAdapter, type WorkerAdapter } from './adapter.js';
 import { CircuitBreaker, type BreakerAdmission } from './breaker.js';
 
 export interface WorkerEntry {
@@ -50,11 +50,7 @@ export class WorkerRegistry {
     private readonly config: ResolvedConfig,
     factory: (worker: ResolvedConfig['workers'][number]) => WorkerAdapter = (
       worker,
-    ) => {
-      if (worker.backend !== 'mock')
-        throw new Error('Only the mock backend is implemented');
-      return new MockWorkerAdapter(worker, config.resilience);
-    },
+    ) => createWorkerAdapter(worker, config.resilience),
     private readonly random = Math.random,
     clock: () => number = Date.now,
   ) {
@@ -167,7 +163,7 @@ export class WorkerRegistry {
           },
           Math.max(
             1,
-            this.config.health.probeIntervalMs * (0.9 + this.random() * 0.2),
+            this.health(entry).probeIntervalMs * (0.9 + this.random() * 0.2),
           ),
         );
         probe.timer.unref();
@@ -176,19 +172,30 @@ export class WorkerRegistry {
     return probe.pending;
   }
 
+  /** Global health settings with this worker's overrides applied. */
+  private health(entry: WorkerEntry) {
+    return { ...this.config.health, ...entry.config.health };
+  }
+
   private async runProbe(entry: WorkerEntry, probe: ProbeState) {
     const controller = new AbortController();
     probe.controller = controller;
     const timer = setTimeout(
       () => controller.abort(new Error('Worker probe timed out')),
-      this.config.health.probeTimeoutMs,
+      this.health(entry).probeTimeoutMs,
     );
     timer.unref();
     try {
-      const [health, models] = await Promise.all([
-        entry.adapter.health(controller.signal),
-        entry.adapter.listModels(controller.signal),
-      ]);
+      const { adapter } = entry;
+      // Backends without a health route answer both from one listing call.
+      const [health, models] = adapter.probe
+        ? await adapter
+            .probe(controller.signal)
+            .then((result) => [result, result.models] as const)
+        : await Promise.all([
+            adapter.health(controller.signal),
+            adapter.listModels(controller.signal),
+          ]);
       controller.signal.throwIfAborted();
       if (!health.ok) throw new Error('Worker health probe failed');
       // Metrics are optional; absent or malformed metrics never invalidate a healthy model probe.
@@ -205,7 +212,7 @@ export class WorkerRegistry {
       this.refresh(entry, probe);
       probe.failures = 0;
       probe.successes++;
-      const slow = health.latencyMs > this.config.health.degradedLatencyMs;
+      const slow = health.latencyMs > this.health(entry).degradedLatencyMs;
       const errors =
         entry.state.recentErrorRate > this.config.health.degradedErrorRate;
       if (

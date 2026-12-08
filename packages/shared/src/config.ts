@@ -44,7 +44,7 @@ export const workerConfigSchema = z
   .object({
     id,
     baseUrl: httpUrl,
-    backend: z.enum(['vllm', 'ollama', 'mock']),
+    backend: z.enum(['vllm', 'ollama', 'mock', 'gemini']),
     models: z
       .record(id, id)
       .refine(
@@ -54,6 +54,18 @@ export const workerConfigSchema = z
     maxConcurrency: integer,
     weight: positive.optional(),
     apiKeyEnv: envName.optional(),
+    /**
+     * Per-worker overrides of the global health settings. Hosted APIs need a
+     * slower probe cadence and more latency headroom than local workers.
+     */
+    health: z
+      .object({
+        probeIntervalMs: integer.optional(),
+        probeTimeoutMs: integer.optional(),
+        degradedLatencyMs: integer.optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 const keySchema = z
@@ -278,6 +290,18 @@ export const gatewayConfigSchema = z
         seen.add(entry.id);
       });
     }
+    config.workers.forEach((worker, i) => {
+      if (worker.backend !== 'gemini') return;
+      if (!worker.apiKeyEnv)
+        issue(['workers', i, 'apiKeyEnv'], 'Required for the gemini backend');
+      // The API key travels on every request: plain HTTP only to loopback (tests, local proxies).
+      const url = new URL(worker.baseUrl);
+      if (
+        url.protocol !== 'https:' &&
+        !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+      )
+        issue(['workers', i, 'baseUrl'], 'The gemini backend requires HTTPS');
+    });
     config.workers.forEach((worker, i) =>
       Object.keys(worker.models).forEach((model) => {
         if (!canonical.has(model))
