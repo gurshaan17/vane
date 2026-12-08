@@ -4,9 +4,9 @@ import { AppShell } from './layout/AppShell.js';
 import { AuthPage } from './pages/AuthPage.js';
 import { Landing } from './pages/Landing.js';
 import { OpsDashboard } from './pages/OpsDashboard.js';
-import { Placeholder } from './pages/Placeholder.js';
 import { KeysPage } from './pages/KeysPage.js';
 import { ChatPage } from './pages/ChatPage.js';
+import { UsagePage } from './pages/UsagePage.js';
 import { navigate, useLocation } from './router.js';
 
 const TITLES: Record<string, string> = {
@@ -51,7 +51,7 @@ function Routes() {
     case '/app/usage':
       return (
         <AppShell>
-          <Placeholder title="Usage & credits" />
+          <UsagePage />
         </AppShell>
       );
     default:

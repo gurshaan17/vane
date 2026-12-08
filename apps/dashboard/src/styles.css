@@ -990,3 +990,60 @@ select {
     max-height: 30vh;
   }
 }
+
+/* ---- Usage & credits ---- */
+
+.balance-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 2rem;
+}
+
+.balance-panel h2 {
+  margin: 0;
+  font-weight: 500;
+}
+
+.big-number {
+  margin: 0.1rem 0 0;
+  font-size: 2rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.balance-note {
+  flex: 1 1 280px;
+  margin: 0;
+}
+
+.table-wide {
+  overflow-x: auto;
+}
+
+.usage-table,
+.prices-table {
+  font-size: 0.88rem;
+}
+
+.usage-table td,
+.prices-table td {
+  padding: 0.45rem 0.5rem;
+  white-space: nowrap;
+}
+
+.usage-table td:nth-child(2) {
+  white-space: normal;
+}
+
+.credit {
+  color: var(--good);
+}
+
+.load-more {
+  margin-top: 0.75rem;
+}
+
+.prices-table {
+  max-width: 520px;
+}
