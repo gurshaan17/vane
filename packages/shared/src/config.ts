@@ -110,6 +110,20 @@ export const gatewayConfigSchema = z
       .object({ keys: z.array(keySchema).default([]) })
       .strict()
       .default({}),
+    /** MongoDB for accounts, keys and credits. Absent: the gateway uses no database. */
+    database: z
+      .object({
+        uriEnv: envName.default('MONGODB_URI'),
+        name: z
+          .string()
+          .regex(/^[A-Za-z0-9_-]{1,63}$/, 'Expected a MongoDB database name')
+          .default('vane'),
+        /** Optional variable that overrides `name` when set and non-empty. */
+        nameEnv: envName.optional(),
+        connectTimeoutMs: integer.default(10000),
+      })
+      .strict()
+      .optional(),
     limits: z
       .object({
         maxGlobalInFlight: integer.default(500),

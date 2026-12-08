@@ -101,8 +101,20 @@ export function resolveSecrets(
     hashes.add(hash);
     return { ...key, hash };
   });
+  const database = config.database && {
+    ...config.database,
+    uri: required(config.database.uriEnv, 'database.uriEnv'),
+    name:
+      (config.database.nameEnv && env[config.database.nameEnv]?.trim()) ||
+      config.database.name,
+  };
+  if (database && !/^[A-Za-z0-9_-]{1,63}$/.test(database.name))
+    throw new Error(
+      `Invalid MongoDB database name at database.nameEnv (environment variable ${config.database!.nameEnv})`,
+    );
   return {
     ...config,
+    database,
     auth: { ...config.auth, keys },
     workers: config.workers.map((worker, i) => ({
       ...worker,
@@ -116,6 +128,9 @@ export type ResolvedConfig = ReturnType<typeof resolveSecrets>;
 export function redactConfig(config: ResolvedConfig) {
   return {
     ...config,
+    ...(config.database && {
+      database: { ...config.database, uri: '[REDACTED]' },
+    }),
     auth: {
       ...config.auth,
       keys: config.auth.keys.map((key) => ({ ...key, hash: '[REDACTED]' })),

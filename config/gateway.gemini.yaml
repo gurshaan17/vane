@@ -1,11 +1,16 @@
 # Gateway serving every Gemini model in config/models/gemini.yaml as gemini/<name>.
-# Needs GEMINI_API_KEY (from .env). Regenerate the catalog with `pnpm models:sync gemini`.
+# Needs GEMINI_API_KEY and MONGODB_URI (from .env). Regenerate the catalog with `pnpm models:sync gemini`.
 # With no auth.keys the gateway runs open: anyone who can reach it spends your Gemini quota.
 server:
   port: 8080
   adminPort: 8082
 include:
   - models/gemini.yaml
+# Accounts, API keys and credits (needs MONGODB_URI; MONGODB_DB overrides the name).
+database:
+  uriEnv: MONGODB_URI
+  name: vane
+  nameEnv: MONGODB_DB
 resilience:
   # Thinking models can spend well over 30 s before the first byte of a JSON reply.
   firstByteTimeoutMs: 90000

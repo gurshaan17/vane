@@ -87,6 +87,8 @@ export interface AppOptions {
   loop?: LoopMonitor;
   /** Log destination override (tests capture log lines). */
   logStream?: { write(line: string): void };
+  /** Database override (tests use a throwaway database). */
+  database?: import('./db.js').Database;
 }
 
 export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
@@ -124,6 +126,7 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     loadConfig: options.loadConfig,
     telemetry: options.telemetry,
     loop: options.loop,
+    database: options.database,
     log: app.log,
   });
   const { telemetry, metrics } = runtime;
@@ -285,9 +288,13 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
   });
   app.get('/readyz', async (_request, reply) => {
     const ready = !draining && runtime.current.dispatch.registry.ready;
-    return reply
-      .code(ready ? 200 : 503)
-      .send({ ready, ...(draining && { draining: true }) });
+    // Reported, not required: keys from the configuration keep working without it.
+    const database = runtime.database && (await runtime.database.ping());
+    return reply.code(ready ? 200 : 503).send({
+      ready,
+      ...(draining && { draining: true }),
+      ...(database !== undefined && { database: database ? 'up' : 'down' }),
+    });
   });
   app.addHook('onClose', async () => {
     // Fastify runs onClose after in-flight requests complete.

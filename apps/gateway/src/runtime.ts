@@ -15,6 +15,7 @@ import { DecisionLog, RequestStats } from './stats.js';
 import { GatewayMetrics } from './metrics.js';
 import { Telemetry } from './tracing.js';
 import { LoopMonitor } from './loop.js';
+import { Database } from './db.js';
 
 export type WorkerDispatch = ReturnType<typeof createWorkerDispatch>;
 
@@ -49,6 +50,7 @@ const RESTART_ONLY: ReadonlyArray<readonly string[]> = [
   ['rateLimit', 'store'],
   ['rateLimit', 'failMode'],
   ['cache', 'store'],
+  ['database'],
 ];
 
 const at = (config: unknown, path: readonly string[]) =>
@@ -56,7 +58,10 @@ const at = (config: unknown, path: readonly string[]) =>
     (value, key) => (value as Record<string, unknown> | undefined)?.[key],
     config,
   );
-const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
+/** Deep equality on configuration values; optional sections may be undefined. */
+const same = (a: unknown, b: unknown) =>
+  a === b ||
+  (a !== undefined && b !== undefined && canonicalJson(a) === canonicalJson(b));
 
 /** Cache limits that size the store; changing them rebuilds it. */
 const cacheLimits = (config: ResolvedConfig) => ({
@@ -75,6 +80,8 @@ export interface RuntimeOptions {
   telemetry?: Telemetry;
   /** Defaults to a monitor using limits.maxEventLoopLagMs. */
   loop?: LoopMonitor;
+  /** Defaults to a connection built from the database section, when present. */
+  database?: Database;
   log?: {
     info(object: unknown, message: string): void;
     error(object: unknown, message: string): void;
@@ -98,6 +105,8 @@ export class Runtime {
   readonly stats = new RequestStats();
   readonly telemetry: Telemetry;
   readonly loop: LoopMonitor;
+  /** Present when the configuration has a database section. */
+  readonly database?: Database;
 
   constructor(
     config: ResolvedConfig,
@@ -115,6 +124,14 @@ export class Runtime {
       config.limits.maxGlobalInFlight,
       options.rateLimitStore,
     );
+    this.database =
+      options.database ??
+      (config.database &&
+        new Database({
+          uri: config.database.uri,
+          name: config.database.name,
+          connectTimeoutMs: config.database.connectTimeoutMs,
+        }));
     this.cacheInjected = options.cacheStore !== undefined;
     this.cache =
       options.cacheStore ?? new MemoryCacheStore(cacheLimits(config));
@@ -166,10 +183,14 @@ export class Runtime {
     return generation;
   }
 
-  /** Probe the first generation's workers before the public listener opens. */
-  start() {
+  /**
+   * Connect the database, then probe the first generation's workers, before
+   * the public listener opens.
+   */
+  async start() {
     this.loop.start();
-    return this.current.dispatch.registry.start();
+    await this.database?.start();
+    await this.current.dispatch.registry.start();
   }
 
   /** Take a lease on the current generation for one request. */
@@ -331,6 +352,7 @@ export class Runtime {
           return generation.closed;
         }),
       );
+      await this.database?.close();
       // Flush buffered spans last, so spans from the final requests are exported.
       await this.telemetry.shutdown();
     })();

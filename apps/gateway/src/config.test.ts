@@ -45,7 +45,11 @@ describe('configuration', () => {
     const path = fileURLToPath(
       new URL('../../../config/gateway.gemini.yaml', import.meta.url),
     );
-    const config = await loadConfig(path, { GEMINI_API_KEY: 'test-key' });
+    const config = await loadConfig(path, {
+      GEMINI_API_KEY: 'test-key',
+      MONGODB_URI: 'mongodb://localhost',
+    });
+    expect(config.database?.name).toBe('vane');
     expect(config.workers).toHaveLength(1);
     const [worker] = config.workers;
     expect(worker).toMatchObject({ backend: 'gemini', apiKey: 'test-key' });
@@ -55,9 +59,12 @@ describe('configuration', () => {
       expect(model.id).not.toMatch(/preview|experimental|latest/);
       expect(worker.models[model.id]).toBe(model.id.slice('gemini/'.length));
     }
-    await expect(loadConfig(path, {})).rejects.toThrow(
-      /environment variable GEMINI_API_KEY/,
-    );
+    await expect(
+      loadConfig(path, { MONGODB_URI: 'mongodb://localhost' }),
+    ).rejects.toThrow(/environment variable GEMINI_API_KEY/);
+    await expect(
+      loadConfig(path, { GEMINI_API_KEY: 'test-key' }),
+    ).rejects.toThrow(/environment variable MONGODB_URI/);
   });
   it('loads deployment with environment secrets and redacts all resolved values', async () => {
     const env = {
@@ -179,6 +186,54 @@ describe('configuration', () => {
     await expect(readConfigFile('/missing/config.yaml')).rejects.toThrow(
       'Cannot read gateway configuration',
     );
+  });
+});
+
+describe('database configuration', () => {
+  const withDatabase = async (database: Record<string, unknown>) => ({
+    ...(await local()),
+    database: validateConfig({
+      ...((await readConfigFile(localPath)) as Record<string, unknown>),
+      database,
+    }).database,
+  });
+  it('resolves the connection string from the environment and redacts it', async () => {
+    const config = resolveSecrets(await withDatabase({}), {
+      MONGODB_URI: 'mongodb+srv://user:secret@example.net',
+    });
+    expect(config.database).toMatchObject({
+      uri: 'mongodb+srv://user:secret@example.net',
+      name: 'vane',
+      connectTimeoutMs: 10000,
+    });
+    const redacted = JSON.stringify(redactConfig(config));
+    expect(redacted).not.toContain('secret');
+    expect(redacted).toContain('[REDACTED]');
+  });
+  it('lets nameEnv override the database name when it is set', async () => {
+    const base = await withDatabase({ name: 'fallback', nameEnv: 'DB_NAME' });
+    const env = { MONGODB_URI: 'mongodb://localhost' };
+    expect(resolveSecrets(base, env).database?.name).toBe('fallback');
+    expect(
+      resolveSecrets(base, { ...env, DB_NAME: ' other ' }).database?.name,
+    ).toBe('other');
+    expect(() => resolveSecrets(base, { ...env, DB_NAME: 'bad name' })).toThrow(
+      /environment variable DB_NAME/,
+    );
+  });
+  it('requires the connection string variable without echoing values', async () => {
+    const config = await withDatabase({ uriEnv: 'MY_MONGO' });
+    expect(() => resolveSecrets(config, {})).toThrow(
+      /database\.uriEnv \(environment variable MY_MONGO\)/,
+    );
+  });
+  it('rejects an invalid database name', async () => {
+    await expect(withDatabase({ name: 'a/b' })).rejects.toThrow(
+      /database\.name: Expected a MongoDB database name/,
+    );
+  });
+  it('leaves the database out when the section is absent', async () => {
+    expect(resolveSecrets(await local(), {}).database).toBeUndefined();
   });
 });
 
