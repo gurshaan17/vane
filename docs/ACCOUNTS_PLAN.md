@@ -131,7 +131,10 @@ The dashboard app gets a router and a sidebar:
 | `/app/keys`  | API keys                         | signed in |
 | `/app/chat`  | Playground                       | signed in |
 | `/app/usage` | Balance and usage history        | signed in |
-| `/admin`     | Current ops dashboard, unchanged | admin key |
+| `/ops`       | Current ops dashboard, unchanged | admin key |
+
+The ops page lives at `/ops` rather than `/admin`, because `/admin/*` is the
+path the dev proxy forwards to the gateway's admin API.
 
 The landing page explains what Vane is and what it solves: one
 OpenAI-compatible endpoint for many models, with routing, failover, rate
@@ -188,7 +191,8 @@ POST   /admin/users/:id/password        { password }  (signs the user out)
 Each step is a small commit pushed to `main` once tests, typecheck, lint and
 prettier pass.
 
-Steps 1–7 are done; each landed as its own commit.
+Steps 1–12 are done; each landed as its own commit. Step 13 is left to the
+operator.
 
 1. **Database setup.** MongoDB client module, `database` config section,
    index creation at startup, and the database in `/readyz`.
@@ -203,7 +207,7 @@ Steps 1–7 are done; each landed as its own commit.
    included, `402 insufficient_credits`, and the sweep for abandoned holds.
 7. **Admin endpoints.** List users, add credits, disable, reset password.
 8. **Frontend structure.** Router, sidebar, session handling, sign-up and
-   login pages; the ops dashboard moves to `/admin`.
+   login pages; the ops dashboard moves to `/ops`.
 9. **API keys page.**
 10. **Playground.**
 11. **Usage and credits page.**

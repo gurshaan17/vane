@@ -102,6 +102,22 @@ curl localhost:8080/v1/chat/completions -H "authorization: Bearer $VANE_KEY" \
 - **Limits.** Per account (`accounts.limits`), shared by its keys and session; sign-up and login attempts per address and email (`accounts.attempts`, kept in memory per instance). Behind a reverse proxy set `server.trustProxy: true`, and keep `accounts.session.secureCookie` on with HTTPS.
 - **Tests.** `MONGODB_TEST_URI=… pnpm test` also runs the store and end-to-end tests against a real MongoDB, each in a throwaway `vane_test_*` database.
 
+### Web app
+
+`pnpm dashboard` starts the web app on `http://127.0.0.1:5173` (run the gateway with `pnpm dev:gemini` alongside). Its pages:
+
+| Route        | Page                                                        |
+| ------------ | ----------------------------------------------------------- |
+| `/`          | Landing page                                                |
+| `/signup`    | Create an account                                           |
+| `/login`     | Log in                                                      |
+| `/app/chat`  | Playground: streamed replies, a stop button, cost per reply |
+| `/app/keys`  | Create, rename and revoke API keys; quick-start snippets    |
+| `/app/usage` | Balance, every charge and credit, and model prices          |
+| `/ops`       | Operations dashboard (admin API)                            |
+
+The browser only talks to its own origin, so the session cookie stays first-party. The Vite server proxies `/account` and `/v1` to `GATEWAY_URL` (default `http://127.0.0.1:8080`) and `/admin` to `GATEWAY_ADMIN_URL`, adding `GATEWAY_ADMIN_KEY` on the server side. A production deployment needs a reverse proxy that serves the built app and routes the same paths. Playground history is kept in the browser's `localStorage`, per account.
+
 ## HTTP request lifecycle
 
 `createApp(config)` in `apps/gateway/src/app.ts` constructs the gateway without opening a port; `server.ts` loads configuration and starts the listener. Integration tests can inject requests, supply a dispatch function and observe finalization without starting a process.
