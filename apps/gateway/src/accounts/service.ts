@@ -14,9 +14,11 @@ import {
   KeyLimitError,
   type AccountStore,
   type ApiKeyRecord,
+  type LedgerEntry,
   type UserRecord,
 } from './store.js';
 import { TtlCache } from './ttl-cache.js';
+import { MICROS_PER_USD } from '../billing/pricing.js';
 
 export type AccountsConfig = NonNullable<ResolvedConfig['accounts']>;
 
@@ -134,6 +136,25 @@ export function publicUser(user: UserRecord) {
     id: user.id,
     email: user.email,
     createdAt: user.createdAt.toISOString(),
+    /** Spendable credit in micro-dollars (1,000,000 = $1). */
+    balanceMicros: user.balance,
+  };
+}
+
+export function publicEntry(entry: LedgerEntry) {
+  return {
+    id: entry.id,
+    at: entry.at.toISOString(),
+    reason: entry.reason,
+    deltaMicros: entry.delta,
+    balanceAfterMicros: entry.balanceAfter ?? null,
+    ...(entry.requestId !== undefined && { requestId: entry.requestId }),
+    ...(entry.model !== undefined && { model: entry.model }),
+    ...(entry.inputTokens !== undefined && { inputTokens: entry.inputTokens }),
+    ...(entry.outputTokens !== undefined && {
+      outputTokens: entry.outputTokens,
+    }),
+    ...(entry.note !== undefined && { note: entry.note }),
   };
 }
 
@@ -170,6 +191,7 @@ export class AccountService {
         email,
         passwordHash: await hashPassword(password),
         createdAt: new Date(this.now()),
+        grant: Math.round(this.config.signupGrantUsd * MICROS_PER_USD),
       });
     } catch (error) {
       if (error instanceof EmailTakenError)
@@ -337,6 +359,28 @@ export class AccountService {
     if (this.touched.get(apiKeyId)) return;
     this.touched.set(apiKeyId, true);
     this.store.touchApiKey(apiKeyId, new Date(this.now())).catch(() => {});
+  }
+
+  /** One page of the ledger, newest first, with the cursor for the next page. */
+  async usage(userId: string, query: { limit?: unknown; before?: unknown }) {
+    const limit = query.limit === undefined ? 50 : Number(query.limit);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200)
+      throw new GatewayError(
+        400,
+        'invalid_request',
+        'limit must be an integer from 1 to 200',
+      );
+    const before = query.before;
+    if (
+      before !== undefined &&
+      (typeof before !== 'string' || !/^[a-f0-9]{24}$/.test(before))
+    )
+      throw new GatewayError(400, 'invalid_request', 'Invalid before cursor');
+    const entries = await this.store.listLedger(userId, { limit, before });
+    return {
+      entries: entries.map(publicEntry),
+      next: entries.length === limit ? entries[entries.length - 1].id : null,
+    };
   }
 
   get sessionMaxAgeSeconds() {

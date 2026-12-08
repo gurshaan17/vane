@@ -1,9 +1,10 @@
-import { randomBytes } from 'node:crypto';
 import {
   EmailTakenError,
   KeyLimitError,
   type AccountStore,
   type ApiKeyRecord,
+  type LedgerEntry,
+  type NewLedgerEntry,
   type SessionRecord,
   type UserRecord,
 } from './store.js';
@@ -20,6 +21,19 @@ export class MemoryAccountStore implements AccountStore {
   readonly users = new Map<string, UserRecord>();
   readonly sessions = new Map<string, SessionRecord>();
   readonly apiKeys = new Map<string, ApiKeyRecord & { revokedAt?: Date }>();
+  readonly ledger: LedgerEntry[] = [];
+  private sequence = 0;
+
+  /** Increasing ids, so they sort like MongoDB ObjectIds created in order. */
+  private nextId() {
+    return (++this.sequence).toString(16).padStart(24, '0');
+  }
+
+  protected record(userId: string, entry: NewLedgerEntry) {
+    const stored = { ...entry, id: this.nextId(), userId };
+    this.ledger.push(stored);
+    return stored;
+  }
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -27,17 +41,26 @@ export class MemoryAccountStore implements AccountStore {
     email: string;
     passwordHash: string;
     createdAt: Date;
+    grant: number;
   }) {
     for (const existing of this.users.values())
       if (existing.email === user.email) throw new EmailTakenError();
     const record: UserRecord = {
-      id: randomBytes(12).toString('hex'),
+      id: this.nextId(),
       email: user.email,
       passwordHash: user.passwordHash,
       status: 'active',
       createdAt: user.createdAt,
+      balance: Math.max(0, user.grant),
     };
     this.users.set(record.id, record);
+    if (user.grant > 0)
+      this.record(record.id, {
+        delta: user.grant,
+        reason: 'signup_grant',
+        at: user.createdAt,
+        balanceAfter: user.grant,
+      });
     return { ...record };
   }
 
@@ -82,7 +105,7 @@ export class MemoryAccountStore implements AccountStore {
     if (active >= maxActive) throw new KeyLimitError();
     for (const existing of this.apiKeys.values())
       if (existing.hash === key.hash) throw new Error('Duplicate key hash');
-    const record = { ...key, id: randomBytes(12).toString('hex') };
+    const record = { ...key, id: this.nextId() };
     this.apiKeys.set(record.id, record);
     return { ...record };
   }
@@ -117,5 +140,23 @@ export class MemoryAccountStore implements AccountStore {
   async touchApiKey(id: string, at: Date) {
     const key = this.apiKeys.get(id);
     if (key) key.lastUsedAt = at;
+  }
+
+  async listLedger(
+    userId: string,
+    options: { limit: number; before?: string },
+  ) {
+    // Like MongoDB: a cursor that is not an id matches nothing.
+    if (options.before !== undefined && !/^[a-f0-9]{24}$/.test(options.before))
+      return [];
+    return this.ledger
+      .filter(
+        (entry) =>
+          entry.userId === userId &&
+          (options.before === undefined || entry.id < options.before),
+      )
+      .reverse()
+      .slice(0, options.limit)
+      .map((entry) => ({ ...entry }));
   }
 }

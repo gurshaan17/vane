@@ -5,6 +5,8 @@ import {
   KeyLimitError,
   type AccountStore,
   type ApiKeyRecord,
+  type LedgerEntry,
+  type NewLedgerEntry,
   type UserRecord,
   type UserStatus,
 } from './store.js';
@@ -15,7 +17,13 @@ interface UserDocument {
   passwordHash: string;
   status: UserStatus;
   createdAt: Date;
+  /** Micro-dollars, after open holds. */
+  balance: number;
 }
+type LedgerDocument = Omit<LedgerEntry, 'id' | 'userId'> & {
+  _id: ObjectId;
+  userId: ObjectId;
+};
 interface SessionDocument {
   tokenHash: string;
   userId: ObjectId;
@@ -60,12 +68,20 @@ const toUser = (document: UserDocument): UserRecord => ({
   passwordHash: document.passwordHash,
   status: document.status,
   createdAt: document.createdAt,
+  balance: document.balance ?? 0,
+});
+
+const toEntry = ({ _id, userId, ...entry }: LedgerDocument): LedgerEntry => ({
+  ...entry,
+  id: _id.toHexString(),
+  userId: userId.toHexString(),
 });
 
 export class MongoAccountStore implements AccountStore {
   private readonly users;
   private readonly sessions;
   private readonly apiKeys;
+  private readonly ledger;
 
   constructor(
     db: Db,
@@ -74,12 +90,14 @@ export class MongoAccountStore implements AccountStore {
     this.users = db.collection<UserDocument>(COLLECTIONS.users);
     this.sessions = db.collection<SessionDocument>(COLLECTIONS.sessions);
     this.apiKeys = db.collection<ApiKeyDocument>(COLLECTIONS.apiKeys);
+    this.ledger = db.collection<LedgerDocument>(COLLECTIONS.ledger);
   }
 
   async createUser(user: {
     email: string;
     passwordHash: string;
     createdAt: Date;
+    grant: number;
   }) {
     const document: UserDocument = {
       _id: new ObjectId(),
@@ -87,6 +105,7 @@ export class MongoAccountStore implements AccountStore {
       passwordHash: user.passwordHash,
       status: 'active',
       createdAt: user.createdAt,
+      balance: Math.max(0, user.grant),
     };
     try {
       await this.users.insertOne(document);
@@ -95,6 +114,14 @@ export class MongoAccountStore implements AccountStore {
         throw new EmailTakenError();
       throw error;
     }
+    // The balance is already right if this fails; only its history would miss the grant.
+    if (user.grant > 0)
+      await this.record(document._id, {
+        delta: user.grant,
+        reason: 'signup_grant',
+        at: user.createdAt,
+        balanceAfter: user.grant,
+      });
     return toUser(document);
   }
 
@@ -196,6 +223,29 @@ export class MongoAccountStore implements AccountStore {
     const _id = objectId(id);
     if (_id)
       await this.apiKeys.updateOne({ _id }, { $set: { lastUsedAt: at } });
+  }
+
+  async listLedger(
+    userId: string,
+    options: { limit: number; before?: string },
+  ) {
+    const owner = objectId(userId);
+    if (!owner) return [];
+    const before =
+      options.before === undefined ? undefined : objectId(options.before);
+    if (options.before !== undefined && !before) return [];
+    const documents = await this.ledger
+      .find({ userId: owner, ...(before && { _id: { $lt: before } }) })
+      .sort({ _id: -1 })
+      .limit(options.limit)
+      .toArray();
+    return documents.map(toEntry);
+  }
+
+  protected async record(userId: ObjectId, entry: NewLedgerEntry) {
+    const document: LedgerDocument = { ...entry, _id: new ObjectId(), userId };
+    await this.ledger.insertOne(document);
+    return toEntry(document);
   }
 
   private owned(userId: string, id: string) {

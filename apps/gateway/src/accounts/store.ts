@@ -12,7 +12,30 @@ export interface UserRecord {
   passwordHash: string;
   status: UserStatus;
   createdAt: Date;
+  /** Spendable credit in micro-dollars, after open holds. */
+  balance: number;
 }
+
+export type LedgerReason = 'signup_grant' | 'request' | 'admin_grant';
+
+/** One change to a balance. Charges are negative. */
+export interface LedgerEntry {
+  id: string;
+  userId: string;
+  /** Micro-dollars. */
+  delta: number;
+  reason: LedgerReason;
+  at: Date;
+  /** The balance right after this change, when known. */
+  balanceAfter?: number;
+  requestId?: string;
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  note?: string;
+}
+
+export type NewLedgerEntry = Omit<LedgerEntry, 'id' | 'userId'>;
 
 export interface SessionRecord {
   userId: string;
@@ -44,11 +67,15 @@ export class EmailTakenError extends Error {
 }
 
 export interface AccountStore {
-  /** Throws EmailTakenError when the email is already registered. */
+  /**
+   * Throws EmailTakenError when the email is already registered. A positive
+   * grant becomes the starting balance and its first ledger entry.
+   */
   createUser(user: {
     email: string;
     passwordHash: string;
     createdAt: Date;
+    grant: number;
   }): Promise<UserRecord>;
   findUserByEmail(email: string): Promise<UserRecord | undefined>;
   findUserById(id: string): Promise<UserRecord | undefined>;
@@ -85,4 +112,10 @@ export interface AccountStore {
     at: Date,
   ): Promise<ApiKeyRecord | undefined>;
   touchApiKey(id: string, at: Date): Promise<void>;
+
+  /** Newest first; `before` is the id of the last entry already seen. */
+  listLedger(
+    userId: string,
+    options: { limit: number; before?: string },
+  ): Promise<LedgerEntry[]>;
 }

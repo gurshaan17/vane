@@ -20,6 +20,7 @@ export function accountStoreContract(
       email: 'ada@example.com',
       passwordHash: 'hash',
       createdAt: new Date(1000),
+      grant: 0,
     });
     expect(user).toMatchObject({
       email: 'ada@example.com',
@@ -41,6 +42,7 @@ export function accountStoreContract(
       email: 'x@example.com',
       passwordHash: 'h',
       createdAt: new Date(),
+      grant: 0,
     };
     await store.createUser(input);
     await expect(store.createUser(input)).rejects.toBeInstanceOf(
@@ -53,6 +55,7 @@ export function accountStoreContract(
       email: 's@example.com',
       passwordHash: 'h',
       createdAt: new Date(),
+      grant: 0,
     });
     await store.createSession({
       tokenHash: 'a'.repeat(64),
@@ -81,11 +84,13 @@ export function accountStoreContract(
       email: 'ada@example.com',
       passwordHash: 'h',
       createdAt: new Date(),
+      grant: 0,
     });
     const bob = await store.createUser({
       email: 'bob@example.com',
       passwordHash: 'h',
       createdAt: new Date(),
+      grant: 0,
     });
     const key = (n: number, userId = ada.id) => ({
       userId,
@@ -133,5 +138,39 @@ export function accountStoreContract(
     // Revoked keys free their slot.
     await store.createApiKey(key(4), 2);
     expect(await store.listApiKeys('not-an-id')).toEqual([]);
+  });
+
+  it('starts balances at the grant and records it in the ledger', async () => {
+    const user = await store.createUser({
+      email: 'g@example.com',
+      passwordHash: 'h',
+      createdAt: new Date(5000),
+      grant: 1_000_000,
+    });
+    expect(user.balance).toBe(1_000_000);
+    expect((await store.findUserById(user.id))?.balance).toBe(1_000_000);
+    const [entry, ...rest] = await store.listLedger(user.id, { limit: 10 });
+    expect(rest).toEqual([]);
+    expect(entry).toMatchObject({
+      userId: user.id,
+      delta: 1_000_000,
+      reason: 'signup_grant',
+      at: new Date(5000),
+      balanceAfter: 1_000_000,
+    });
+    const none = await store.createUser({
+      email: 'z@example.com',
+      passwordHash: 'h',
+      createdAt: new Date(),
+      grant: 0,
+    });
+    expect(none.balance).toBe(0);
+    expect(await store.listLedger(none.id, { limit: 10 })).toEqual([]);
+    expect(
+      await store.listLedger(user.id, { limit: 10, before: entry.id }),
+    ).toEqual([]);
+    expect(
+      await store.listLedger(user.id, { limit: 10, before: 'bad' }),
+    ).toEqual([]);
   });
 }

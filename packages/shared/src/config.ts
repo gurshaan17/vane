@@ -169,6 +169,8 @@ export const gatewayConfigSchema = z
           .strict()
           .default({}),
         maxKeysPerUser: integer.max(100).default(10),
+        /** Credit every new account starts with, in USD. */
+        signupGrantUsd: nonnegative.max(1000).default(1),
         /** Sign-up and login attempt limits, counted per client address and per email. */
         attempts: z
           .object({

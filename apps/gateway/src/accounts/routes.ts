@@ -77,4 +77,12 @@ export function registerAccountRoutes(
     await accounts.revokeKey(userId, request.params.id);
     return reply.code(204).send();
   });
+
+  app.get<{ Querystring: { limit?: string; before?: string } }>(
+    '/account/usage',
+    async (request) => {
+      const { userId } = await requireSession(accounts, request);
+      return accounts.usage(userId, request.query);
+    },
+  );
 }
