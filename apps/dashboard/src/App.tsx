@@ -11,7 +11,7 @@ import { Link } from './Link.js';
 import { navigate, useLocation } from './router.js';
 
 const TITLES: Record<string, string> = {
-  '/': 'Vane: one API for every Gemini model',
+  '/': 'Vane: one API for every AI model',
   '/signup': 'Create account · Vane',
   '/login': 'Log in · Vane',
   '/app/chat': 'Playground · Vane',

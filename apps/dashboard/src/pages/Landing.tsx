@@ -1,11 +1,60 @@
+import { useState, type CSSProperties, type FormEvent } from 'react';
 import { useSession } from '../account/session.js';
 import { CopyButton } from '../components/CopyButton.js';
-import { Logo } from '../components/Logo.js';
+import { Logo, LogoMark } from '../components/Logo.js';
 import { Link } from '../Link.js';
 import { costMicros, usd } from '../money.js';
+import { navigate } from '../router.js';
 
 /**
- * The example in the hero is a real exchange: an `auto` request that Vane
+ * Providers Vane is built to put behind one API. Only Gemini is served
+ * today; the others are shown as coming soon, never as available.
+ */
+const PROVIDERS = [
+  {
+    id: 'claude',
+    name: 'Claude',
+    maker: 'Anthropic',
+    live: false,
+    tilt: -7,
+  },
+  {
+    id: 'openai',
+    name: 'ChatGPT',
+    maker: 'OpenAI',
+    live: false,
+    tilt: 4,
+  },
+  {
+    id: 'gemini',
+    name: 'Gemini',
+    maker: 'Google',
+    live: true,
+    tilt: -4,
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    maker: 'DeepSeek',
+    live: false,
+    tilt: 7,
+  },
+] as const;
+
+type ProviderId = (typeof PROVIDERS)[number]['id'];
+
+const PROVIDER_NOTES: Record<ProviderId, string> = {
+  claude: 'Anthropic’s Claude models, through the same request format.',
+  openai: 'OpenAI’s GPT models, the ones behind ChatGPT.',
+  gemini:
+    'Seven Gemini models today, from 3.1 Flash-Lite to Gemini 4, priced per token.',
+  deepseek: 'DeepSeek’s chat and reasoning models.',
+};
+
+const providerLogo = (id: ProviderId) => `/providers/${id}.svg`;
+
+/**
+ * The routing example is a real exchange: an `auto` request that Vane
  * routed to gemini-3.1-flash-lite, 12 tokens in and 20 out, at that model's
  * account price ($0.275 in / $1.65 out per million tokens).
  */
@@ -62,9 +111,9 @@ const LEDGER = (() => {
 const COMPARE = [
   {
     without:
-      'Every provider ships its own SDK, request format and quirks. Trying another model means rewriting the call.',
-    title: 'One request format',
-    with: 'Vane speaks the OpenAI API. Point the client you already use at Vane, change two lines, and keep streaming as it is.',
+      'Anthropic, OpenAI, Google and DeepSeek each ship their own SDK, request format and quirks. Switching providers means rewriting the call.',
+    title: 'One request format for every provider',
+    with: 'Vane speaks the OpenAI API. Point the client you already use at Vane, change two lines, and switch models by changing one string.',
   },
   {
     without:
@@ -114,6 +163,9 @@ reply = client.chat.completions.create(
           <Logo />
         </Link>
         <nav aria-label="Main">
+          <a href="#models" className="lp-navlink lp-hide-narrow">
+            Models
+          </a>
           <a href="#how" className="lp-navlink lp-hide-narrow">
             How it works
           </a>
@@ -139,44 +191,98 @@ reply = client.chat.completions.create(
 
       <main>
         <section className="lp-hero" aria-labelledby="lp-title">
-          <div className="lp-hero-copy">
-            <p className="lp-pill">
-              <span className="lp-pill-dot" aria-hidden="true" />
-              OpenAI-compatible API for Gemini
+          <ProviderRow />
+          <h1 id="lp-title" className="lp-display">
+            <span className="lp-line lp-ink">
+              One API for every AI&nbsp;model.
+            </span>
+            <span className="lp-line">
+              Call <Pill id="claude" />, <Pill id="openai" />,
+            </span>
+            <span className="lp-line">
+              <Pill id="gemini" /> and <Pill id="deepseek" />.
+            </span>
+          </h1>
+          <p className="lp-availability">
+            <span className="lp-live-dot" aria-hidden="true" />
+            Gemini is live today. Claude, ChatGPT and DeepSeek are coming soon.
+          </p>
+          <p className="lp-lede">
+            Vane is one <strong>OpenAI-compatible</strong> endpoint in front of
+            the AI providers you use. Send one request format, let Vane route
+            each call to a healthy model, and pay only for the tokens it used.
+          </p>
+          {signedIn ? (
+            <div className="lp-actions">{cta}</div>
+          ) : (
+            <SignupCapsule />
+          )}
+          <p className="lp-fine">
+            <TagIcon />
+            $1.00 of free credit to start. No card needed.
+          </p>
+        </section>
+
+        <section id="models" className="lp-band" aria-labelledby="lp-models">
+          <div className="lp-band-head">
+            <p className="lp-label">Models</p>
+            <h2 id="lp-models" className="lp-heading">
+              The providers you use, behind one key.
+            </h2>
+            <p className="lp-body">
+              Every provider is called the same way, billed the same way and
+              shows up in the same activity log.
             </p>
-            <h1 id="lp-title" className="lp-display">
-              Every Gemini model, one key, and the cost of every&nbsp;reply.
-            </h1>
-            <p className="lp-lede">
-              Vane is a gateway in front of Google’s Gemini models. Send
-              OpenAI-style requests; Vane routes each one to a healthy model and
-              charges your balance for exactly the tokens it used.
-            </p>
-            <div className="lp-actions">
-              {cta}
-              {!signedIn && (
-                <Link to="/login" className="lp-textlink">
-                  Log in
-                </Link>
-              )}
-            </div>
-            <p className="lp-fine">
-              $1.00 of free credit to start. No card needed.
+          </div>
+          <ul className="lp-providers">
+            {PROVIDERS.map((provider) => (
+              <li key={provider.id} className="lp-provider">
+                <span className="lp-provider-tile">
+                  <img src={providerLogo(provider.id)} alt="" />
+                </span>
+                <div>
+                  <h3 className="lp-subheading">{provider.name}</h3>
+                  <p className="lp-maker">{provider.maker}</p>
+                </div>
+                <span
+                  className={
+                    provider.live ? 'lp-badge lp-badge-live' : 'lp-badge'
+                  }
+                >
+                  {provider.live ? 'Live' : 'Coming soon'}
+                </span>
+                <p className="lp-provider-note">
+                  {PROVIDER_NOTES[provider.id]}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section id="how" className="lp-section" aria-labelledby="lp-how">
+          <div className="lp-section-head">
+            <p className="lp-label">How it works</p>
+            <h2 id="lp-how" className="lp-heading">
+              Send <code>auto</code>. Vane picks a healthy model and tells you
+              what it cost.
+            </h2>
+            <p className="lp-body">
+              Name a model, or let Vane choose. It skips upstreams that are
+              failing, retries, and reports the tokens and price of every reply.
             </p>
           </div>
           <Instrument />
         </section>
 
-        <section id="how" className="lp-section" aria-labelledby="lp-how">
+        <section className="lp-section" aria-labelledby="lp-switch">
           <div className="lp-section-head">
             <p className="lp-label">Integration</p>
-            <h2 id="lp-how" className="lp-heading">
+            <h2 id="lp-switch" className="lp-heading">
               Change two lines. Keep the rest of your code.
             </h2>
             <p className="lp-body">
               Any OpenAI client works: set the base URL to Vane and use your
-              Vane key. Pick a model by name, or send <code>auto</code> and let
-              Vane choose.
+              Vane key.
             </p>
           </div>
           <figure className="lp-code">
@@ -208,7 +314,7 @@ reply = client.chat.completions.create(
           <div className="lp-section-head">
             <p className="lp-label">Why Vane</p>
             <h2 id="lp-why" className="lp-heading">
-              Calling a model from a real product is more than one HTTP request.
+              Calling AI from a real product is more than one HTTP request.
             </h2>
           </div>
           <ol className="lp-compare">
@@ -250,9 +356,7 @@ reply = client.chat.completions.create(
             </ul>
           </div>
           <figure className="lp-ledger">
-            <figcaption className="lp-label">
-              Your activity · example
-            </figcaption>
+            <figcaption>Your activity · example</figcaption>
             <table>
               <thead>
                 <tr>
@@ -299,6 +403,7 @@ reply = client.chat.completions.create(
 
         <section className="lp-close" aria-labelledby="lp-start">
           <div className="lp-close-inner">
+            <ProviderRow small />
             <h2 id="lp-start" className="lp-heading">
               Your first request is a minute away.
             </h2>
@@ -313,7 +418,7 @@ reply = client.chat.completions.create(
               </li>
               <li>
                 <span className="lp-step">3</span>Call the API from your code,
-                or try any model in the playground first.
+                or try a model in the playground first.
               </li>
             </ol>
             <div className="lp-actions">{cta}</div>
@@ -325,7 +430,7 @@ reply = client.chat.completions.create(
         <span className="lp-wordmark">
           <Logo />
         </span>
-        <span>OpenAI-compatible access to Gemini, billed per token.</span>
+        <span>One API for every AI model, billed per token.</span>
         <nav aria-label="Footer">
           {signedIn ? (
             <Link to="/app/chat">Open app</Link>
@@ -338,6 +443,114 @@ reply = client.chat.completions.create(
         </nav>
       </footer>
     </div>
+  );
+}
+
+/** A highlighted provider name with its logo, used inside the headline. */
+function Pill({ id }: { id: ProviderId }) {
+  const provider = PROVIDERS.find((p) => p.id === id)!;
+  return (
+    <span className="lp-pill">
+      <img src={providerLogo(id)} alt="" className="lp-pill-logo" />
+      {provider.name}
+    </span>
+  );
+}
+
+/**
+ * The provider tiles with Vane's mark in the middle: many models, one key.
+ * Decorative: the same names are in the headline and the Models section.
+ */
+function ProviderRow({ small = false }: { small?: boolean }) {
+  const [left, right] = [PROVIDERS.slice(0, 2), PROVIDERS.slice(2)];
+  const tile = (provider: (typeof PROVIDERS)[number]) => (
+    <span
+      key={provider.id}
+      className="lp-tile"
+      style={{ '--tilt': `${provider.tilt}deg` } as CSSProperties}
+    >
+      <img src={providerLogo(provider.id)} alt="" />
+    </span>
+  );
+  return (
+    <div
+      className={small ? 'lp-tiles lp-tiles-small' : 'lp-tiles'}
+      aria-hidden="true"
+    >
+      {left.map(tile)}
+      <span className="lp-tile lp-tile-vane">
+        {!small && (
+          <span className="lp-annotation">
+            one key
+            <svg viewBox="0 0 60 40" width="44" height="30">
+              <path
+                d="M4 6c22-4 40 4 46 26"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+              />
+              <path
+                d="M42 26l8 8 5-10"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </span>
+        )}
+        <LogoMark size={small ? 40 : 60} />
+      </span>
+      {right.map(tile)}
+    </div>
+  );
+}
+
+/** Email first, password on the next page: the address is carried over. */
+function SignupCapsule() {
+  const [email, setEmail] = useState('');
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const value = email.trim();
+    navigate(value ? `/signup?email=${encodeURIComponent(value)}` : '/signup');
+  };
+  return (
+    <form className="lp-capsule" onSubmit={submit}>
+      <label className="visually-hidden" htmlFor="lp-email">
+        Email address
+      </label>
+      <input
+        id="lp-email"
+        type="email"
+        autoComplete="email"
+        placeholder="name@example.com"
+        value={email}
+        onChange={(event) => setEmail(event.target.value)}
+      />
+      <button type="submit" className="lp-cta">
+        Get an API key
+      </button>
+    </form>
+  );
+}
+
+function TagIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      aria-hidden="true"
+      className="lp-tag"
+    >
+      <path
+        d="M3 12.6V4.5A1.5 1.5 0 0 1 4.5 3h8.1a1.5 1.5 0 0 1 1 .44l7 7a1.5 1.5 0 0 1 0 2.12l-8.1 8.1a1.5 1.5 0 0 1-2.12 0l-7-7A1.5 1.5 0 0 1 3 12.6z"
+        fill="#f0794a"
+      />
+      <circle cx="8" cy="8" r="1.7" fill="#fff" />
+    </svg>
   );
 }
 

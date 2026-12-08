@@ -11,7 +11,10 @@ const MIN_PASSWORD = 10;
 export function AuthPage({ mode }: { mode: 'signup' | 'login' }) {
   const { signIn } = useSession();
   const { search } = useLocation();
-  const [email, setEmail] = useState('');
+  // The landing page's email box carries the address over in ?email=.
+  const [email, setEmail] = useState(
+    () => new URLSearchParams(search).get('email') ?? '',
+  );
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
