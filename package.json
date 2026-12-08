@@ -13,7 +13,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run --passWithNoTests",
     "test:smoke": "pnpm build && node scripts/smoke-http.mjs",
-    "dashboard": "pnpm --filter @gateway/dashboard dev"
+    "dashboard": "pnpm --filter @gateway/dashboard dev",
+    "models:sync": "pnpm --filter @gateway/service models:sync"
   },
   "packageManager": "pnpm@10.14.0",
   "engines": {

@@ -1,0 +1,21 @@
+# Hand-maintained settings merged into the generated gemini.yaml by
+# `pnpm models:sync gemini`. Model keys are Google's names (no gemini/ prefix).
+# Preview, experimental, `-latest` and non-chat models are always left out.
+
+# Google model names to leave out; `*` matches any run of characters.
+exclude: []
+#  - gemini-4-*
+
+# Per-model fields replacing the generated placeholders. quality drives `auto`
+# routing (0–1 per task); costPer1kTokens lets it prefer cheaper models.
+models: {}
+#  gemini-3.5-flash:
+#    qualitySource: evaluation
+#    quality: { chat: 0.8, code: 0.75, reasoning: 0.7 }
+#    costPer1kTokens: 0.0006
+#    baseline: { ttftMs: 600, tokensPerSec: 180 }
+
+# The single Gemini worker (defaults: maxConcurrency 8, probe every 60 s).
+worker: {}
+#  maxConcurrency: 4
+#  health: { probeIntervalMs: 60000 }
