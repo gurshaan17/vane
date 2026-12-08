@@ -1,57 +1,77 @@
-import { useEffect, useState } from 'react';
-import { api } from './api.js';
-import { Banner } from './components/Banner.js';
-import { describeConnection } from './components/connection.js';
-import { KeyForm } from './components/KeyForm.js';
-import { ago } from './format.js';
-import { usePoll } from './hooks.js';
-import { Overview } from './views/Overview.js';
+import { useEffect } from 'react';
+import { SessionProvider } from './account/session.js';
+import { AppShell } from './layout/AppShell.js';
+import { AuthPage } from './pages/AuthPage.js';
+import { Landing } from './pages/Landing.js';
+import { OpsDashboard } from './pages/OpsDashboard.js';
+import { Placeholder } from './pages/Placeholder.js';
+import { navigate, useLocation } from './router.js';
 
-const POLL_MS = 2000;
-/** Five minutes of history at the poll interval. */
-const HISTORY = 150;
+const TITLES: Record<string, string> = {
+  '/': 'Vane: one API for every Gemini model',
+  '/signup': 'Create account · Vane',
+  '/login': 'Log in · Vane',
+  '/app/chat': 'Playground · Vane',
+  '/app/keys': 'API keys · Vane',
+  '/app/usage': 'Usage & credits · Vane',
+  '/ops': 'Operations · Vane',
+};
 
-const fetchStats = (signal: AbortSignal) => api.stats({ signal });
-
-function useNow(intervalMs = 1000) {
-  const [now, setNow] = useState(() => Date.now());
+function Routes() {
+  const { path } = useLocation();
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(timer);
-  }, [intervalMs]);
-  return now;
+    document.title = TITLES[path] ?? 'Vane';
+    if (path === '/app' || path === '/app/')
+      navigate('/app/chat', { replace: true });
+  }, [path]);
+
+  switch (path) {
+    case '/':
+      return <Landing />;
+    case '/signup':
+      return <AuthPage mode="signup" />;
+    case '/login':
+      return <AuthPage mode="login" />;
+    case '/ops':
+      return <OpsDashboard />;
+    case '/app/chat':
+      return (
+        <AppShell>
+          <Placeholder title="Playground" />
+        </AppShell>
+      );
+    case '/app/keys':
+      return (
+        <AppShell>
+          <Placeholder title="API keys" />
+        </AppShell>
+      );
+    case '/app/usage':
+      return (
+        <AppShell>
+          <Placeholder title="Usage & credits" />
+        </AppShell>
+      );
+    default:
+      return <NotFound />;
+  }
+}
+
+function NotFound() {
+  return (
+    <main className="auth">
+      <div className="auth-card">
+        <h1>Page not found</h1>
+        <a href="/">Go to the home page</a>
+      </div>
+    </main>
+  );
 }
 
 export function App() {
-  const stats = usePoll(fetchStats, POLL_MS, HISTORY);
-  const now = useNow();
-  const notice = describeConnection(stats, now);
   return (
-    <div className="shell">
-      <header className="topbar">
-        <h1>Inference Gateway</h1>
-        <span className="muted small" aria-live="off">
-          {stats.updatedAt
-            ? `Updated ${ago(stats.updatedAt, now)}`
-            : 'Not connected'}
-        </span>
-        <details className="key-menu">
-          <summary>Admin key</summary>
-          <KeyForm onChange={stats.refresh} />
-        </details>
-      </header>
-      <main className="content">
-        {notice && (
-          <Banner notice={notice}>
-            {notice.askForKey && <KeyForm onChange={stats.refresh} />}
-          </Banner>
-        )}
-        {stats.data && (
-          <div className={stats.stale ? 'frame stale' : 'frame'}>
-            <Overview stats={stats.data} history={stats.history} />
-          </div>
-        )}
-      </main>
-    </div>
+    <SessionProvider>
+      <Routes />
+    </SessionProvider>
   );
 }

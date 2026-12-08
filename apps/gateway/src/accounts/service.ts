@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { AccountKey, AccountUser, UsageEntry } from '@gateway/shared';
 import type { ResolvedConfig } from '../config.js';
 import { GatewayError } from '../errors.js';
 import { AttemptLimiter } from './limiter.js';
@@ -78,7 +79,7 @@ export function keyName(value: unknown) {
   return name;
 }
 
-export function publicKey(key: ApiKeyRecord) {
+export function publicKey(key: ApiKeyRecord): AccountKey {
   return {
     id: key.id,
     name: key.name,
@@ -132,7 +133,7 @@ function tooMany(retryAfterMs: number, message: string) {
 export const accountDisabled = () =>
   new GatewayError(403, 'account_disabled', 'This account is disabled');
 
-export function publicUser(user: UserRecord) {
+export function publicUser(user: UserRecord): AccountUser {
   return {
     id: user.id,
     email: user.email,
@@ -167,7 +168,7 @@ export function adminUser(user: UserRecord) {
   return { ...publicUser(user), status: user.status };
 }
 
-export function publicEntry(entry: LedgerEntry) {
+export function publicEntry(entry: LedgerEntry): UsageEntry {
   return {
     id: entry.id,
     at: entry.at.toISOString(),

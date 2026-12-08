@@ -11,3 +11,4 @@ export interface ChatRequest {
 export * from './contracts.js';
 export * from './config.js';
 export * from './admin.js';
+export * from './account.js';
