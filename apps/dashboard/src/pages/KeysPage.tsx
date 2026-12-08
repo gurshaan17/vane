@@ -337,7 +337,9 @@ print(reply.choices[0].message.content)`;
             {name === 'curl' ? 'curl' : 'Python'}
           </button>
         ))}
-        <CopyButton text={code} />
+        <span className="tabs-end">
+          <CopyButton text={code} />
+        </span>
       </div>
       <pre className="code">
         <code>{code}</code>

@@ -7,6 +7,7 @@ import { OpsDashboard } from './pages/OpsDashboard.js';
 import { KeysPage } from './pages/KeysPage.js';
 import { ChatPage } from './pages/ChatPage.js';
 import { UsagePage } from './pages/UsagePage.js';
+import { Link } from './Link.js';
 import { navigate, useLocation } from './router.js';
 
 const TITLES: Record<string, string> = {
@@ -64,7 +65,7 @@ function NotFound() {
     <main className="auth">
       <div className="auth-card">
         <h1>Page not found</h1>
-        <a href="/">Go to the home page</a>
+        <Link to="/">Go to the home page</Link>
       </div>
     </main>
   );
