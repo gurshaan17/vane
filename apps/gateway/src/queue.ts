@@ -1,7 +1,12 @@
 import { GatewayError } from './errors.js';
 
 export class QueueTimeoutError extends Error {
-  constructor() {
+  /**
+   * True when the request deadline, not the queue limit, ended the wait.
+   * Timers can fire a millisecond before Date.now() reaches the deadline, so
+   * callers must use this rather than re-reading the clock.
+   */
+  constructor(readonly deadlineReached = false) {
     super('Dispatch queue wait timed out');
   }
 }
@@ -138,9 +143,10 @@ export class QueueTicket {
     deadlineAt: number,
     queueTimeoutMs: number,
   ) {
-    const timeoutAt = Math.min(Date.now() + queueTimeoutMs, deadlineAt);
+    const queueLimitAt = Date.now() + queueTimeoutMs;
+    const timeoutAt = Math.min(queueLimitAt, deadlineAt);
     this.timer = setTimeout(
-      () => this.fail(new QueueTimeoutError()),
+      () => this.fail(new QueueTimeoutError(deadlineAt <= queueLimitAt)),
       Math.max(0, timeoutAt - Date.now()),
     );
     this.timer.unref();

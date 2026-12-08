@@ -52,6 +52,24 @@ it('times out a waiter after the queue timeout', async () => {
   ticket.close();
 });
 
+it('says whether the deadline or the queue limit ended the wait', async () => {
+  vi.useFakeTimers();
+  const queue = new DispatchQueue(10, 500);
+  const signal = new AbortController().signal;
+  const byDeadline = queue.enqueue('m', signal, deadline(100));
+  const byLimit = queue.enqueue('m', signal, deadline(60000));
+  const reasons = Promise.all(
+    [byDeadline, byLimit].map((ticket) =>
+      ticket.wait().catch((error: QueueTimeoutError) => error.deadlineReached),
+    ),
+  );
+  await vi.advanceTimersByTimeAsync(500);
+  // Callers rely on this flag: the timer may fire before Date.now() hits the deadline.
+  expect(await reasons).toEqual([true, false]);
+  byDeadline.close();
+  byLimit.close();
+});
+
 it('never waits past the request deadline', async () => {
   vi.useFakeTimers();
   const queue = new DispatchQueue(10, 60000);

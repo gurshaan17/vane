@@ -126,7 +126,7 @@ export function createWorkerDispatch(
       } catch (waitError) {
         if (ctx.request.signal.aborted) throw ctx.request.signal.reason;
         if (waitError instanceof QueueTimeoutError) {
-          if (Date.now() >= ctx.request.deadlineAt)
+          if (waitError.deadlineReached || Date.now() >= ctx.request.deadlineAt)
             throw new UpstreamError('timeout', false);
           throw overloaded(ctx);
         }
