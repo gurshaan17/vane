@@ -7,6 +7,7 @@ import { ago } from '../format.js';
 import { usePoll } from '../hooks.js';
 import { Overview } from '../views/Overview.js';
 import { Link } from '../Link.js';
+import { Logo } from '../components/Logo.js';
 
 const POLL_MS = 2000;
 /** Five minutes of history at the poll interval. */
@@ -32,7 +33,7 @@ export function OpsDashboard() {
     <div className="shell">
       <header className="topbar">
         <Link to="/" className="brand">
-          Vane
+          <Logo />
         </Link>
         <h1>Operations</h1>
         <span className="muted small" aria-live="off">

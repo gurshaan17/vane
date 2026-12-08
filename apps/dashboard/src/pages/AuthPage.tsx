@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { account, ApiError } from '../account/api.js';
 import { useSession } from '../account/session.js';
+import { Logo } from '../components/Logo.js';
 import { Link } from '../Link.js';
 import { navigate, nextPath, useLocation } from '../router.js';
 
@@ -43,7 +44,7 @@ export function AuthPage({ mode }: { mode: 'signup' | 'login' }) {
   return (
     <main className="auth">
       <Link to="/" className="brand auth-brand">
-        Vane
+        <Logo />
       </Link>
       <form className="auth-card" onSubmit={submit} noValidate>
         <h1>{signup ? 'Create your account' : 'Log in'}</h1>

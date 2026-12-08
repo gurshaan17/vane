@@ -1,5 +1,6 @@
 import { useSession } from '../account/session.js';
 import { CopyButton } from '../components/CopyButton.js';
+import { Logo } from '../components/Logo.js';
 import { Link } from '../Link.js';
 import { costMicros, usd } from '../money.js';
 
@@ -110,8 +111,7 @@ reply = client.chat.completions.create(
     <div className="lp">
       <header className="lp-nav">
         <Link to="/" className="lp-wordmark" aria-label="Vane home">
-          <VaneGlyph />
-          Vane
+          <Logo />
         </Link>
         <nav aria-label="Main">
           <a href="#how" className="lp-navlink lp-hide-narrow">
@@ -139,9 +139,11 @@ reply = client.chat.completions.create(
 
       <main>
         <section className="lp-hero" aria-labelledby="lp-title">
-          <Isobars />
           <div className="lp-hero-copy">
-            <p className="lp-label">OpenAI-compatible API for Gemini</p>
+            <p className="lp-pill">
+              <span className="lp-pill-dot" aria-hidden="true" />
+              OpenAI-compatible API for Gemini
+            </p>
             <h1 id="lp-title" className="lp-display">
               Every Gemini model, one key, and the cost of every&nbsp;reply.
             </h1>
@@ -167,7 +169,7 @@ reply = client.chat.completions.create(
 
         <section id="how" className="lp-section" aria-labelledby="lp-how">
           <div className="lp-section-head">
-            <p className="lp-label">01 · Switch</p>
+            <p className="lp-label">Integration</p>
             <h2 id="lp-how" className="lp-heading">
               Change two lines. Keep the rest of your code.
             </h2>
@@ -204,7 +206,7 @@ reply = client.chat.completions.create(
 
         <section className="lp-section" aria-labelledby="lp-why">
           <div className="lp-section-head">
-            <p className="lp-label">02 · Why</p>
+            <p className="lp-label">Why Vane</p>
             <h2 id="lp-why" className="lp-heading">
               Calling a model from a real product is more than one HTTP request.
             </h2>
@@ -231,7 +233,7 @@ reply = client.chat.completions.create(
           aria-labelledby="lp-pricing"
         >
           <div className="lp-section-head">
-            <p className="lp-label">03 · Pay</p>
+            <p className="lp-label">Pricing</p>
             <h2 id="lp-pricing" className="lp-heading">
               Pay per token, and see where every cent went.
             </h2>
@@ -321,8 +323,7 @@ reply = client.chat.completions.create(
 
       <footer className="lp-footer">
         <span className="lp-wordmark">
-          <VaneGlyph />
-          Vane
+          <Logo />
         </span>
         <span>OpenAI-compatible access to Gemini, billed per token.</span>
         <nav aria-label="Footer">
@@ -337,50 +338,6 @@ reply = client.chat.completions.create(
         </nav>
       </footer>
     </div>
-  );
-}
-
-/** The small weather-vane arrow used in the wordmark. */
-function VaneGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-      <path
-        d="M3 12h15"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <path d="M22 12l-6-4v8z" fill="var(--lp-needle)" />
-      <path
-        d="M3 12l-1.5-3.5M3 12l-1.5 3.5M6 12l-1.5-3.5M6 12l-1.5 3.5"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-/** Faint pressure lines behind the instrument; decoration only. */
-function Isobars() {
-  return (
-    <svg
-      className="lp-isobars"
-      viewBox="0 0 800 600"
-      preserveAspectRatio="xMidYMid slice"
-      aria-hidden="true"
-    >
-      {[0, 1, 2, 3, 4, 5, 6].map((i) => (
-        <ellipse
-          key={i}
-          cx="560"
-          cy="300"
-          rx={90 + i * 62}
-          ry={60 + i * 44}
-          transform={`rotate(-14 560 300)`}
-        />
-      ))}
-    </svg>
   );
 }
 

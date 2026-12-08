@@ -1,13 +1,20 @@
 import { useEffect, type ReactNode } from 'react';
 import { useSession } from '../account/session.js';
+import {
+  ChatIcon,
+  KeyIcon,
+  LogOutIcon,
+  UsageIcon,
+} from '../components/icons.js';
+import { Logo } from '../components/Logo.js';
 import { Link } from '../Link.js';
 import { usd } from '../money.js';
 import { navigate, useLocation } from '../router.js';
 
 const NAV = [
-  { to: '/app/chat', label: 'Playground' },
-  { to: '/app/keys', label: 'API keys' },
-  { to: '/app/usage', label: 'Usage & credits' },
+  { to: '/app/chat', label: 'Playground', icon: <ChatIcon /> },
+  { to: '/app/keys', label: 'API keys', icon: <KeyIcon /> },
+  { to: '/app/usage', label: 'Usage & credits', icon: <UsageIcon /> },
 ];
 
 /** The signed-in layout: a sidebar with navigation and the balance. */
@@ -33,7 +40,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     <div className="app">
       <aside className="sidebar">
         <Link to="/" className="brand">
-          Vane
+          <Logo />
         </Link>
         <nav aria-label="Main">
           <ul>
@@ -44,7 +51,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                   className="nav-link"
                   aria-current={path === item.to ? 'page' : undefined}
                 >
-                  {item.label}
+                  {item.icon}
+                  <span>{item.label}</span>
                 </Link>
               </li>
             ))}
@@ -52,23 +60,30 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
         <div className="sidebar-foot">
           <Link to="/app/usage" className="balance">
-            <span className="muted small">Balance</span>
+            <span className="balance-label">Balance</span>
             <strong className={user.balanceMicros < 0 ? 'negative' : ''}>
               {usd(user.balanceMicros)}
             </strong>
           </Link>
-          <p className="small muted account-email" title={user.email}>
-            {user.email}
-          </p>
-          <button
-            type="button"
-            className="link-button"
-            onClick={() =>
-              void signOut().then(() => navigate('/', { replace: true }))
-            }
-          >
-            Log out
-          </button>
+          <div className="account-row">
+            <span className="avatar" aria-hidden="true">
+              {user.email.charAt(0).toUpperCase()}
+            </span>
+            <span className="account-email" title={user.email}>
+              {user.email}
+            </span>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Log out"
+              title="Log out"
+              onClick={() =>
+                void signOut().then(() => navigate('/', { replace: true }))
+              }
+            >
+              <LogOutIcon />
+            </button>
+          </div>
         </div>
       </aside>
       <main className="app-main">{children}</main>

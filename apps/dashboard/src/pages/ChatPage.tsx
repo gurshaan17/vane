@@ -17,6 +17,12 @@ import {
   type ReplyMeta,
 } from '../chat/history.js';
 import { streamChat } from '../chat/stream.js';
+import {
+  ArrowUpIcon,
+  PlusIcon,
+  StopIcon,
+  TrashIcon,
+} from '../components/icons.js';
 import { Link } from '../Link.js';
 import { costMicros, perMillion, usd } from '../money.js';
 
@@ -218,10 +224,11 @@ export function ChatPage() {
       <aside className="chat-list" aria-label="Conversations">
         <button
           type="button"
-          className="primary new-chat"
+          className="new-chat"
           disabled={busy}
           onClick={() => setActiveId(undefined)}
         >
+          <PlusIcon />
           New chat
         </button>
         <ul>
@@ -241,12 +248,13 @@ export function ChatPage() {
               </button>
               <button
                 type="button"
-                className="link-button delete-chat"
+                className="icon-button delete-chat"
                 aria-label={`Delete “${c.title}”`}
+                title="Delete chat"
                 disabled={busy}
                 onClick={() => remove(c.id)}
               >
-                ×
+                <TrashIcon />
               </button>
             </li>
           ))}
@@ -320,30 +328,44 @@ export function ChatPage() {
         </div>
 
         <form className="composer" onSubmit={(event) => void send(event)}>
-          <label className="visually-hidden" htmlFor="chat-input">
-            Message
-          </label>
-          <textarea
-            id="chat-input"
-            rows={3}
-            placeholder="Send a message. Enter to send, Shift+Enter for a new line."
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={onKeyDown}
-          />
-          {busy ? (
-            <button type="button" onClick={() => controller.current?.abort()}>
-              Stop
-            </button>
-          ) : (
-            <button
-              type="submit"
-              className="primary"
-              disabled={!draft.trim() || !selected}
-            >
-              Send
-            </button>
-          )}
+          <div className="composer-box">
+            <label className="visually-hidden" htmlFor="chat-input">
+              Message
+            </label>
+            <textarea
+              id="chat-input"
+              rows={2}
+              placeholder="Message Vane…"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={onKeyDown}
+            />
+            {busy ? (
+              <button
+                type="button"
+                className="send-button"
+                aria-label="Stop"
+                title="Stop"
+                onClick={() => controller.current?.abort()}
+              >
+                <StopIcon />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="send-button"
+                aria-label="Send"
+                title="Send"
+                disabled={!draft.trim() || !selected}
+              >
+                <ArrowUpIcon />
+              </button>
+            )}
+          </div>
+          <p className="composer-hint">
+            Enter to send · Shift+Enter for a new line · Each reply is charged
+            to your balance
+          </p>
         </form>
       </section>
     </div>
