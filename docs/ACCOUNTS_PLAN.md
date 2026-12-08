@@ -86,21 +86,29 @@ raw API keys never live in the browser.
 - A model with no price is not offered to user keys, so nothing is ever
   served for free by accident.
 - Every request is charged in two steps:
-  1. **Reserve.** Before calling Gemini, estimate the worst case: the prompt
-     tokens plus `max_tokens` (or the model's output limit). Subtract it in one
-     atomic update that only succeeds if the balance covers it:
-     `updateOne({_id, balance: {$gte: n}}, {$inc: {balance: -n}})`.
+  1. **Hold.** Before calling Gemini, estimate the worst case: the prompt
+     tokens plus `max_tokens` (or `billing.defaultOutputTokens`, 8192), at the
+     model's price (for `auto`, the highest price it could pick). One atomic
+     update on the user document checks the balance, subtracts the amount and
+     records the hold:
+     `updateOne({_id, status: 'active', balance: {$gte: n}}, {$inc: {balance: -n}, $push: {holds: …}})`.
      If it fails, the caller gets `402 insufficient_credits`.
   2. **Settle.** When the response ends, compute the real charge from the
-     reported usage and refund the difference. A stream the client cancels is
-     charged for the tokens produced so far. A request that fails before
-     Gemini answers is refunded in full.
-- Every balance change is also written to a `ledger` collection with a reason
-  (`signup_grant`, `request`, `refund`, `admin_grant`), the request ID, the
-  model and the token counts. The ledger is the audit trail and the source of
-  the usage page.
-- A reservation still open after 10 minutes (for example after a crash) is
-  settled by a periodic sweep.
+     reported usage (output includes thinking tokens, which only
+     `total_tokens` counts) and return the rest of the hold, again in one
+     update that also removes the hold, so a retried settlement never charges
+     twice. A stream that ends without usage (for example one the client
+     stops) is charged at about four characters per token for the text it
+     delivered. A request that fails before any output, a cache hit and a
+     coalesced duplicate cost nothing.
+- Usage above the hold is still charged and can leave a small negative
+  balance; the next request is then refused.
+- Every charge, grant and admin adjustment is also written to a `ledger`
+  collection with a reason (`signup_grant`, `request`, `admin_adjustment`),
+  the request ID, the model and the token counts. The ledger is the audit
+  trail and the source of the usage page.
+- A hold still open after 10 minutes (for example after a crash) is returned
+  uncharged by a sweep that runs every minute.
 
 ### Playground
 
@@ -136,13 +144,15 @@ a reverse proxy does the same.
 
 ### MongoDB collections
 
-| Collection     | Fields                                                           | Indexes                  |
-| -------------- | ---------------------------------------------------------------- | ------------------------ |
-| `users`        | email, passwordHash, balance, status, role, createdAt            | unique `email`           |
-| `sessions`     | tokenHash, userId, expiresAt                                     | unique `tokenHash`, TTL  |
-| `apiKeys`      | hash, prefix, userId, name, createdAt, lastUsedAt, revokedAt     | unique `hash`, `userId`  |
-| `ledger`       | userId, delta, reason, requestId, model, inTokens, outTokens, at | `userId` + `at`          |
-| `reservations` | userId, amount, requestId, createdAt                             | TTL sweep on `createdAt` |
+| Collection | Fields                                                                          | Indexes                                |
+| ---------- | ------------------------------------------------------------------------------- | -------------------------------------- |
+| `users`    | email, passwordHash, balance, holds, status, createdAt                          | unique `email`, `holds.at`             |
+| `sessions` | tokenHash, userId, createdAt, expiresAt                                         | unique `tokenHash`, TTL on `expiresAt` |
+| `apiKeys`  | hash, prefix, userId, name, createdAt, lastUsedAt, revokedAt                    | unique `hash`, `userId` + `createdAt`  |
+| `ledger`   | userId, delta, reason, at, balanceAfter, requestId, holdId, model, tokens, note | `userId` + `at`, unique `holdId`       |
+
+Open holds live inside the user document, so the balance and its holds always
+change together without a transaction.
 
 Emails are stored lowercased and trimmed.
 
@@ -166,9 +176,11 @@ On the admin port:
 
 ```
 GET    /admin/users                     → list and search users
-POST   /admin/users/:id/credits         { amount, note }
+GET    /admin/users/:id                 → user, keys, recent usage
+POST   /admin/users/:id/credits         { amountUsd, note }  (negative deducts)
 POST   /admin/users/:id/disable
-POST   /admin/users/:id/password        { password }
+POST   /admin/users/:id/enable
+POST   /admin/users/:id/password        { password }  (signs the user out)
 ```
 
 ## Build steps
@@ -176,8 +188,10 @@ POST   /admin/users/:id/password        { password }
 Each step is a small commit pushed to `main` once tests, typecheck, lint and
 prettier pass.
 
+Steps 1–7 are done; each landed as its own commit.
+
 1. **Database setup.** MongoDB client module, `database` config section,
-   index creation at startup, and the database in `/health`.
+   index creation at startup, and the database in `/readyz`.
 2. **Accounts API.** Sign-up, login, logout and `me`, with password hashing,
    sessions and rate limits.
 3. **API keys API.** Create, list, rename, revoke; the `Authenticator` also
@@ -185,8 +199,8 @@ prettier pass.
 4. **Pricing.** Input and output prices in the overrides file, the 10%
    markup setting, and the price shown in `/v1/models`.
 5. **Credits.** Balances, the ledger and the $1 sign-up grant.
-6. **Charging.** Reserve and settle on every chat request, streaming
-   included, `402 insufficient_credits`, and the sweep for open reservations.
+6. **Charging.** Hold and settle on every chat request, streaming
+   included, `402 insufficient_credits`, and the sweep for abandoned holds.
 7. **Admin endpoints.** List users, add credits, disable, reset password.
 8. **Frontend structure.** Router, sidebar, session handling, sign-up and
    login pages; the ops dashboard moves to `/admin`.

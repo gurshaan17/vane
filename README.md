@@ -74,17 +74,33 @@ The loader separates YAML reading, schema validation and secret resolution. Call
 
 The gateway can serve every stable Gemini chat model your Google AI Studio key can use, named `gemini/<google name>` (for example `gemini/gemini-3.5-flash`).
 
-1. Put `GEMINI_API_KEY` in `.env` (see `.env.example`).
+1. Put `GEMINI_API_KEY`, `MONGODB_URI` and the operator key (`GATEWAY_ADMIN_KEY` and its SHA-256 in `KEY_ADMIN_SHA256`) in `.env` (see `.env.example`).
 2. `pnpm models:sync gemini` writes `config/models/gemini.yaml`. It lists Google's models, keeps chat models that are not preview, experimental or `-latest` aliases, and checks each with one tiny chat call. Models the key cannot call (retired, no access) are removed; a transient failure (429, 5xx, network) keeps the previous entry. Use `--dry-run` to preview and `--reload` to reload a running gateway. Do not edit the generated file; put exclusions, quality scores, prices, extra capabilities and worker settings in `config/models/gemini.overrides.yaml`.
 3. `pnpm build && pnpm start:gemini` (or `pnpm dev:gemini`) starts the gateway with `config/gateway.gemini.yaml`, loading `.env`.
 
+The `gemini` backend talks to Google's OpenAI-compatible endpoint with the key as a bearer token, requires HTTPS outside loopback, uses one `/models` call as its health probe (once a minute while serving) and asks for stream usage so token quotas use real counts. Generated specs carry placeholder quality, so `auto` mostly chooses on latency and cost until overrides add real scores. Gemini models advertise chat, streaming, vision, tools and JSON mode; Gemma models chat and streaming only, and include their reasoning inline in the reply.
+
+## Accounts and credits
+
+With `database` and `accounts` sections (as in `config/gateway.gemini.yaml`), people sign up with an email and password, get $1 of credit, create API keys and pay per token. Nothing is open: every API call needs an account key, a session cookie or a configured key. See [docs/ACCOUNTS_PLAN.md](docs/ACCOUNTS_PLAN.md) for the design.
+
 ```sh
-curl http://localhost:8080/v1/chat/completions \
+# Sign up (the session cookie goes to the jar), then create a key; the full key is shown once.
+curl -c jar -H 'content-type: application/json' \
+  -d '{"email":"ada@example.com","password":"a-long-password"}' localhost:8080/account/signup
+curl -b jar -H 'content-type: application/json' -d '{"name":"laptop"}' localhost:8080/account/keys
+
+curl localhost:8080/v1/chat/completions -H "authorization: Bearer $VANE_KEY" \
   -H 'content-type: application/json' \
-  -d '{"model":"gemini/gemini-3.5-flash","messages":[{"role":"user","content":"Hello"}]}'
+  -d '{"model":"gemini/gemini-3.5-flash-lite","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-The `gemini` backend talks to Google's OpenAI-compatible endpoint with the key as a bearer token, requires HTTPS outside loopback, uses one `/models` call as its health probe (once a minute while serving) and asks for stream usage so token quotas use real counts. Generated specs carry placeholder quality, so `auto` mostly chooses on latency and cost until overrides add real scores. Gemini models advertise chat, streaming, vision, tools and JSON mode; Gemma models chat and streaming only, and include their reasoning inline in the reply. With no `auth.keys`, anyone who can reach the gateway spends your quota.
+- **Pricing.** Accounts pay each model's `pricing` (USD per million input and output tokens, set in the overrides file) plus `billing.markup`. `GET /v1/models` shows the marked-up price. Models without a price are not offered to accounts.
+- **Charging.** Before a request, the worst case (prompt plus `max_tokens`, or `billing.defaultOutputTokens`) is held from the balance in one atomic update; a balance that cannot cover it gets `402 insufficient_credits`. When the request ends, actual usage is charged (thinking tokens included) and the rest returned. A stream cut short without usage is charged at about four characters per token. Cache hits, coalesced duplicates and failures before any output cost nothing. Usage above the hold can leave a small negative balance, which blocks further requests.
+- **Account API** (public port; cookie sessions, JSON bodies): `POST /account/signup`, `/login`, `/logout`; `GET /account/me` (balance in micro-dollars, 1,000,000 = $1); `GET/POST /account/keys`, `PATCH/DELETE /account/keys/:id`; `GET /account/usage` (ledger, newest first, `?limit&before`).
+- **Administration** (admin port, operator key): `GET /admin/users` (`?email&limit&before`), `GET /admin/users/:id`, `POST /admin/users/:id/credits` (`{"amountUsd": 5, "note": "…"}`, negative to deduct), `/disable`, `/enable`, `/password`.
+- **Limits.** Per account (`accounts.limits`), shared by its keys and session; sign-up and login attempts per address and email (`accounts.attempts`, kept in memory per instance). Behind a reverse proxy set `server.trustProxy: true`, and keep `accounts.session.secureCookie` on with HTTPS.
+- **Tests.** `MONGODB_TEST_URI=… pnpm test` also runs the store and end-to-end tests against a real MongoDB, each in a throwaway `vane_test_*` database.
 
 ## HTTP request lifecycle
 
