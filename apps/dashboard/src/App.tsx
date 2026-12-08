@@ -5,6 +5,7 @@ import { AuthPage } from './pages/AuthPage.js';
 import { Landing } from './pages/Landing.js';
 import { OpsDashboard } from './pages/OpsDashboard.js';
 import { Placeholder } from './pages/Placeholder.js';
+import { KeysPage } from './pages/KeysPage.js';
 import { navigate, useLocation } from './router.js';
 
 const TITLES: Record<string, string> = {
@@ -43,7 +44,7 @@ function Routes() {
     case '/app/keys':
       return (
         <AppShell>
-          <Placeholder title="API keys" />
+          <KeysPage />
         </AppShell>
       );
     case '/app/usage':

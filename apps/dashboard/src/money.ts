@@ -1,16 +1,22 @@
 /**
  * Money arrives from the gateway in whole micro-dollars (1,000,000 = $1).
- * Balances show cents once they are large enough; small amounts, such as a
- * single request's cost, show enough digits to be non-zero.
+ * Amounts of a cent or more show up to four decimals, truncated rather than
+ * rounded so a balance never reads higher than it is, with trailing zeros
+ * trimmed to cents. Smaller amounts, such as one request's cost, show all six.
  */
 export function usd(micros: number | null | undefined) {
   if (micros === null || micros === undefined || !Number.isFinite(micros))
     return '—';
-  const value = micros / 1_000_000;
-  const sign = value < 0 ? '-' : '';
-  const abs = Math.abs(value);
-  const digits = abs >= 1 ? 2 : abs >= 0.01 ? 4 : abs === 0 ? 2 : 6;
-  return `${sign}$${abs.toFixed(digits)}`;
+  const sign = micros < 0 ? '-' : '';
+  const abs = Math.abs(Math.trunc(micros));
+  if (abs === 0) return '$0.00';
+  if (abs < 10_000) return `${sign}$${(abs / 1_000_000).toFixed(6)}`;
+  const dollars = Math.floor(abs / 1_000_000);
+  const fraction = String(Math.floor((abs % 1_000_000) / 100))
+    .padStart(4, '0')
+    .replace(/0+$/, '')
+    .padEnd(2, '0');
+  return `${sign}$${dollars.toLocaleString('en')}.${fraction}`;
 }
 
 /** A price per million tokens, e.g. "$0.33". */
