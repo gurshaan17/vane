@@ -31,6 +31,8 @@ export interface AdminWorker {
   ewmaTtftMs: number;
   recentErrorRate: number;
   sampleCount: number;
+  /** Canonical model IDs paused after an upstream 429, with wall-clock resume times. */
+  rateLimitedModels?: Record<string, number>;
   /** Wall-clock time of the last probe, or null before the first one. */
   lastProbeAt: number | null;
 }

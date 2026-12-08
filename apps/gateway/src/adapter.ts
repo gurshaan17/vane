@@ -94,15 +94,61 @@ export class UpstreamError extends GatewayError {
     public readonly status?: number,
     public readonly retryAfterMs?: number,
   ) {
+    // A provider 429 is the caller's signal to back off, not a gateway fault.
+    const limited = kind === 'http' && status === 429;
     super(
-      kind === 'timeout' ? 504 : 502,
-      kind === 'timeout' ? 'upstream_timeout' : 'upstream_error',
-      kind === 'timeout'
-        ? 'Upstream request timed out'
-        : 'Upstream request failed',
-      'server_error',
+      limited ? 429 : kind === 'timeout' ? 504 : 502,
+      limited
+        ? 'upstream_rate_limited'
+        : kind === 'timeout'
+          ? 'upstream_timeout'
+          : 'upstream_error',
+      limited
+        ? 'The upstream provider rate-limited this model; retry later'
+        : kind === 'timeout'
+          ? 'Upstream request timed out'
+          : 'Upstream request failed',
+      limited ? 'rate_limit_error' : 'server_error',
+      limited && retryAfterMs !== undefined
+        ? { 'retry-after': retryAfterSeconds(retryAfterMs) }
+        : {},
     );
   }
+}
+
+export const retryAfterSeconds = (ms: number) =>
+  String(Math.max(1, Math.ceil(ms / 1000)));
+
+/** The gateway's own answer while every worker serving a model is paused after 429s. */
+export function modelRateLimited(retryAfterMs: number) {
+  return new GatewayError(
+    429,
+    'upstream_rate_limited',
+    'The upstream provider rate-limited this model; retry later',
+    'rate_limit_error',
+    { 'retry-after': retryAfterSeconds(retryAfterMs) },
+  );
+}
+
+/**
+ * Google states the wait in the error body (RetryInfo.retryDelay, e.g. "37s")
+ * rather than a Retry-After header. Only that number is extracted from a
+ * bounded read; the body itself is never surfaced.
+ */
+async function retryDelayFromBody(body: Readable): Promise<number | undefined> {
+  let text = '';
+  try {
+    for await (const chunk of body) {
+      text += String(chunk);
+      if (text.length > 16384) break;
+    }
+  } catch {
+    return undefined;
+  } finally {
+    body.destroy();
+  }
+  const match = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/.exec(text);
+  return match ? Number(match[1]) * 1000 : undefined;
 }
 
 function traceparent(inbound?: string) {
@@ -209,13 +255,16 @@ export class OpenAICompatibleAdapter implements WorkerAdapter {
       // Discarded HTTP error bodies can emit an asynchronous abort error on destroy.
       response.body.on('error', () => {});
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        let delay = retryAfter(response.headers['retry-after']);
+        if (response.statusCode === 429 && delay === undefined)
+          delay = await retryDelayFromBody(response.body);
         // Destroy instead of buffering an error body that could contain credentials or never end.
-        response.body.destroy();
+        else response.body.destroy();
         throw new UpstreamError(
           'http',
           [429, 502, 503, 504].includes(response.statusCode),
           response.statusCode,
-          retryAfter(response.headers['retry-after']),
+          delay,
         );
       }
       if (streaming) {

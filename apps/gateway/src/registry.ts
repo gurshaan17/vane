@@ -42,6 +42,8 @@ export class WorkerRegistry {
   private readonly listeners = new Set<
     (models: string[], stopped: boolean) => void
   >();
+  /** Worker ID → canonical model → wall-clock time the upstream 429 pause ends. */
+  private readonly cooldowns = new Map<string, Map<string, number>>();
   private stopped = false;
   private started = false;
   private closing?: Promise<void>;
@@ -141,6 +143,53 @@ export class WorkerRegistry {
             ))
       );
     });
+  }
+
+  /** Pause one model on one worker after an upstream 429; other models keep serving. */
+  coolDown(id: string, model: string, ms: number) {
+    let models = this.cooldowns.get(id);
+    if (!models) this.cooldowns.set(id, (models = new Map()));
+    models.set(model, Math.max(models.get(model) ?? 0, Date.now() + ms));
+  }
+
+  coolingDown(entry: WorkerEntry, model: string) {
+    const models = this.cooldowns.get(entry.config.id);
+    const until = models?.get(model);
+    if (until === undefined) return false;
+    if (until > Date.now()) return true;
+    models!.delete(model);
+    return false;
+  }
+
+  /**
+   * Milliseconds until the model can be tried again when every worker that
+   * would otherwise serve it is paused; undefined if one is free or none serves it.
+   */
+  cooldownRemaining(model: string) {
+    const serving = this.eligible(model);
+    if (!serving.length || serving.some((e) => !this.coolingDown(e, model)))
+      return undefined;
+    const now = Date.now();
+    return Math.min(
+      ...serving.map(
+        (entry) => this.cooldowns.get(entry.config.id)!.get(model)! - now,
+      ),
+    );
+  }
+
+  /** Active pauses for the admin plane. */
+  rateLimitedModels(entry: WorkerEntry) {
+    const active = Object.keys(entry.config.models).filter((model) =>
+      this.coolingDown(entry, model),
+    );
+    return active.length
+      ? Object.fromEntries(
+          active.map((model) => [
+            model,
+            this.cooldowns.get(entry.config.id)!.get(model)!,
+          ]),
+        )
+      : undefined;
   }
 
   get ready() {

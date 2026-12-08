@@ -333,8 +333,10 @@ describe('normalized upstream errors', () => {
       kind: 'http',
       status,
       retryable,
-      code: 'upstream_error',
-      statusCode: 502,
+      // A provider 429 reaches the client as a 429, not a gateway fault.
+      ...(status === 429
+        ? { code: 'upstream_rate_limited', statusCode: 429 }
+        : { code: 'upstream_error', statusCode: 502 }),
     });
     expect(JSON.stringify(result)).not.toContain('worker-secret');
   });

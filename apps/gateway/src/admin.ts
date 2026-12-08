@@ -12,8 +12,11 @@ import { requestId } from './lifecycle.js';
 import type { Generation, Runtime } from './runtime.js';
 
 export function workerSnapshots(generation: Generation): AdminWorker[] {
-  return [...generation.dispatch.registry.entries.values()].map(
-    ({ config, state }) => ({
+  const { registry } = generation.dispatch;
+  return [...registry.entries.values()].map((entry) => {
+    const { config, state } = entry;
+    const rateLimitedModels = registry.rateLimitedModels(entry);
+    return {
       id: config.id,
       backend: config.backend,
       baseUrl: config.baseUrl,
@@ -28,9 +31,10 @@ export function workerSnapshots(generation: Generation): AdminWorker[] {
       ewmaTtftMs: state.ewmaTtftMs,
       recentErrorRate: state.recentErrorRate,
       sampleCount: state.sampleCount,
+      ...(rateLimitedModels && { rateLimitedModels }),
       lastProbeAt: state.lastProbeAt || null,
-    }),
-  );
+    };
+  });
 }
 
 export function modelSnapshots(generation: Generation): AdminModel[] {

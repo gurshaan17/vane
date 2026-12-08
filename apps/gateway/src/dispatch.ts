@@ -1,7 +1,7 @@
 import type { GatewayRequest, RouteContext } from '@gateway/shared';
 import type { ResolvedConfig } from './config.js';
 import { GatewayError } from './errors.js';
-import { UpstreamError } from './adapter.js';
+import { UpstreamError, modelRateLimited } from './adapter.js';
 import { WorkerRegistry, type WorkerOutcome } from './registry.js';
 import {
   WorkerRouter,
@@ -275,7 +275,13 @@ export function createWorkerDispatch(
         selection = await acquireRanked(attempt);
       } catch (error) {
         if (request.signal.aborted) throw request.signal.reason;
-        throw lastError ?? error;
+        if (lastError) throw lastError;
+        // Nothing failed this time: the model is paused after earlier upstream 429s.
+        const paused =
+          error instanceof GatewayError && error.code === 'no_healthy_worker'
+            ? registry.cooldownRemaining(ranking[rank])
+            : undefined;
+        throw paused === undefined ? error : modelRateLimited(paused);
       }
       const { entry, model } = selection;
       const span = telemetry.startSpan(
@@ -367,15 +373,32 @@ export function createWorkerDispatch(
           latencyMs: Date.now() - startedAt,
         });
         if (request.signal.aborted) throw request.signal.reason;
+        // A 429 pauses only this model on this worker; failover need not wait it out.
+        const rateLimited =
+          error instanceof UpstreamError && error.status === 429;
+        let failure = error;
+        if (rateLimited) {
+          const { defaultCooldownMs, maxCooldownMs } =
+            config.resilience.upstreamRateLimit;
+          const pauseMs = Math.min(
+            error.retryAfterMs ?? defaultCooldownMs,
+            maxCooldownMs,
+          );
+          registry.coolDown(worker.id, model, pauseMs);
+          // The pause already excludes this model here; the worker's other models stay usable.
+          triedWorkerIds.delete(worker.id);
+          // The client always learns when to retry, even without a provider hint.
+          failure = modelRateLimited(pauseMs);
+        }
         if (
           !(error instanceof UpstreamError) ||
           !error.retryable ||
-          (error.retryAfterMs ?? 0) > 500 ||
+          (!rateLimited && (error.retryAfterMs ?? 0) > 500) ||
           attempt >= config.resilience.maxAttempts ||
           !budget.allowed()
         )
-          throw error;
-        lastError = error;
+          throw failure;
+        lastError = failure;
         // Backoff never reserves a worker slot; a saturated candidate waits for capacity in acquire.
         if (
           !ranking
@@ -385,9 +408,13 @@ export function createWorkerDispatch(
                 router.candidates(context(candidate, attempt + 1)).length,
             )
         )
-          throw error;
-        const delay = backoff(attempt, Math.random, error.retryAfterMs);
-        if (Date.now() + delay >= request.deadlineAt) throw error;
+          throw failure;
+        const delay = backoff(
+          attempt,
+          Math.random,
+          rateLimited ? 0 : error.retryAfterMs,
+        );
+        if (Date.now() + delay >= request.deadlineAt) throw failure;
         metrics.retries.inc({ reason: error.kind });
         await waitForRetry(delay, request.signal);
         continue;

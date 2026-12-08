@@ -215,6 +215,17 @@ export const gatewayConfigSchema = z
         connectTimeoutMs: integer.default(2000),
         firstByteTimeoutMs: integer.default(30000),
         streamIdleTimeoutMs: integer.default(15000),
+        /**
+         * An upstream 429 pauses that model on that worker only, for the
+         * provider's retry delay or the default, capped at the maximum.
+         */
+        upstreamRateLimit: z
+          .object({
+            defaultCooldownMs: integer.default(15000),
+            maxCooldownMs: integer.default(900000),
+          })
+          .strict()
+          .default({}),
         retryBudget: z
           .object({
             ratio: fraction.default(0.1),

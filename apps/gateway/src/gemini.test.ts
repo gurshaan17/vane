@@ -42,7 +42,10 @@ const settings = (baseUrl: string, worker?: Record<string, unknown>) =>
   });
 
 /** Google's OpenAI-compatible surface as observed: prefixed IDs, no /health, no /metrics. */
-async function fakeGemini() {
+async function fakeGemini(
+  /** Upstream model name → retryDelay seconds (null: 429 without RetryInfo). */
+  limited = new Map<string, number | null>(),
+) {
   const server = Fastify({ logger: false });
   closers.push(() => server.close());
   const requests: Array<{ method: string; url: string; auth?: string }> = [];
@@ -58,12 +61,35 @@ async function fakeGemini() {
     object: 'list',
     data: [
       { id: 'models/gemini-flash-x', object: 'model', owned_by: 'google' },
+      { id: 'models/gemini-pro-x', object: 'model', owned_by: 'google' },
       { id: 'models/gemini-other', object: 'model', owned_by: 'google' },
     ],
   }));
   server.post(`${base}/chat/completions`, async (req, reply) => {
     const body = req.body as Record<string, unknown>;
     bodies.push(body);
+    if (limited.has(String(body.model))) {
+      const delay = limited.get(String(body.model));
+      // Google's shape: an array-wrapped error with RetryInfo in details.
+      return reply.code(429).send([
+        {
+          error: {
+            code: 429,
+            message: 'Quota exceeded',
+            status: 'RESOURCE_EXHAUSTED',
+            details:
+              delay === null
+                ? []
+                : [
+                    {
+                      '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+                      retryDelay: `${delay}s`,
+                    },
+                  ],
+          },
+        },
+      ]);
+    }
     if (body.stream === true) {
       reply.raw.writeHead(200, { 'content-type': 'text/event-stream' });
       const chunk = (data: unknown) =>
@@ -160,7 +186,11 @@ describe('gemini adapter', () => {
     expect(adapter.metrics).toBeUndefined();
     const result = await adapter.probe!(new AbortController().signal);
     expect(result.ok).toBe(true);
-    expect(result.models).toEqual(['gemini-flash-x', 'gemini-other']);
+    expect(result.models).toEqual([
+      'gemini-flash-x',
+      'gemini-pro-x',
+      'gemini-other',
+    ]);
     expect(gemini.requests).toEqual([
       {
         method: 'GET',
@@ -296,5 +326,134 @@ describe('gemini through the gateway', () => {
     expect(calls).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(20000);
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe('upstream rate limits', () => {
+  const twoModels = (baseUrl: string, extra: Record<string, unknown> = {}) =>
+    resolveSecrets(
+      validateConfig({
+        ...raw(baseUrl),
+        ...extra,
+        models: [
+          { ...model('gemini/pro'), quality: { chat: 0.9 } },
+          { ...model('gemini/flash'), quality: { chat: 0.6 } },
+        ],
+        workers: [
+          {
+            id: 'gemini-1',
+            backend: 'gemini',
+            baseUrl,
+            apiKeyEnv: 'GEMINI_API_KEY',
+            models: {
+              'gemini/pro': 'gemini-pro-x',
+              'gemini/flash': 'gemini-flash-x',
+            },
+            maxConcurrency: 4,
+          },
+        ],
+      }),
+      { GEMINI_API_KEY: 'google-secret' },
+    );
+  async function gateway(
+    limited: Map<string, number | null>,
+    extra?: Record<string, unknown>,
+  ) {
+    const gemini = await fakeGemini(limited);
+    const app = createApp(twoModels(gemini.baseUrl, extra));
+    closers.push(() => app.close());
+    const url = await app.listen({ port: 0, host: '127.0.0.1' });
+    const send = (modelId: string) =>
+      fetch(`${url}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: modelId,
+          messages: [{ role: 'user', content: 'Hi' }],
+        }),
+      });
+    await vi.waitFor(async () => {
+      expect((await send('gemini/flash')).status).toBe(200);
+    });
+    gemini.bodies.length = 0;
+    return { gemini, send };
+  }
+  const upstreamCalls = (
+    bodies: Array<Record<string, unknown>>,
+    name: string,
+  ) => bodies.filter((body) => body.model === name).length;
+
+  it('answers 429 with the provider delay and pauses only that model', async () => {
+    const { gemini, send } = await gateway(new Map([['gemini-pro-x', 37]]));
+    const first = await send('gemini/pro');
+    expect(first.status).toBe(429);
+    expect(first.headers.get('retry-after')).toBe('37');
+    expect(await first.json()).toMatchObject({
+      error: { code: 'upstream_rate_limited', type: 'rate_limit_error' },
+    });
+    // While paused the gateway answers itself instead of spending quota.
+    const second = await send('gemini/pro');
+    expect(second.status).toBe(429);
+    expect(Number(second.headers.get('retry-after'))).toBeGreaterThan(30);
+    expect(upstreamCalls(gemini.bodies, 'gemini-pro-x')).toBe(1);
+    // The worker's other models are unaffected.
+    expect((await send('gemini/flash')).status).toBe(200);
+  });
+
+  it('falls back to the configured pause without RetryInfo and resumes after it', async () => {
+    const { gemini, send } = await gateway(new Map([['gemini-pro-x', null]]), {
+      resilience: { upstreamRateLimit: { defaultCooldownMs: 300 } },
+    });
+    const first = await send('gemini/pro');
+    expect(first.status).toBe(429);
+    expect(first.headers.get('retry-after')).toBe('1');
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect((await send('gemini/pro')).status).toBe(429);
+    expect(upstreamCalls(gemini.bodies, 'gemini-pro-x')).toBe(2);
+  });
+
+  it('lets auto fail over to the next model within the same request', async () => {
+    const { gemini, send } = await gateway(new Map([['gemini-pro-x', 30]]));
+    const response = await send('auto');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-gateway-model')).toBe('gemini/flash');
+    expect(response.headers.get('x-gateway-fallback')).toBe('true');
+    expect(gemini.bodies.map((body) => body.model)).toEqual([
+      'gemini-pro-x',
+      'gemini-flash-x',
+    ]);
+    // Later auto requests skip the paused model without calling it.
+    expect((await send('auto')).headers.get('x-gateway-model')).toBe(
+      'gemini/flash',
+    );
+    expect(upstreamCalls(gemini.bodies, 'gemini-pro-x')).toBe(1);
+  });
+
+  it('keeps the circuit breaker closed and reports pauses to the admin plane', async () => {
+    const config = twoModels('http://127.0.0.1:9/v1beta/openai');
+    const registry = new WorkerRegistry(config, () => ({
+      chat: vi.fn(),
+      chatStream: vi.fn(),
+      listModels: vi.fn(),
+      health: vi.fn(),
+      probe: async () => ({
+        ok: true,
+        latencyMs: 1,
+        models: ['gemini-pro-x', 'gemini-flash-x'],
+      }),
+      close: async () => {},
+    }));
+    closers.push(() => registry.close());
+    await registry.probe('gemini-1');
+    const entry = registry.entries.get('gemini-1')!;
+    registry.coolDown('gemini-1', 'gemini/pro', 60000);
+    expect(registry.coolingDown(entry, 'gemini/pro')).toBe(true);
+    expect(registry.coolingDown(entry, 'gemini/flash')).toBe(false);
+    expect(Object.keys(registry.rateLimitedModels(entry)!)).toEqual([
+      'gemini/pro',
+    ]);
+    expect(registry.cooldownRemaining('gemini/pro')).toBeGreaterThan(59000);
+    expect(registry.cooldownRemaining('gemini/flash')).toBeUndefined();
+    expect(entry.state.breaker).toBe('closed');
   });
 });

@@ -83,6 +83,7 @@ export class WorkerRouter {
       .filter(
         (entry) =>
           !ctx.triedWorkerIds.has(entry.config.id) &&
+          !this.registry.coolingDown(entry, ctx.model) &&
           this.breaker.canAdmit(entry),
       );
   }

@@ -193,7 +193,16 @@ it('honors maxAttempts and a request deadline shorter than first-byte timeout', 
 });
 
 it('does not retry earlier than a Retry-After exceeding the 500ms wait bound', async () => {
-  const { app, calls } = await fixture(429, 2, '2');
+  const { app, calls } = await fixture(503, 2, '2');
   expect((await app.inject(request)).statusCode).toBe(502);
   expect(calls).toEqual([1, 0]);
+});
+it('fails a long-Retry-After 429 over to another worker at once, pausing only the first', async () => {
+  const { app, calls } = await fixture(429, 2, '2');
+  const response = await app.inject(request);
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['x-gateway-worker']).toBe('w1');
+  expect(calls).toEqual([1, 1]);
+  const w0 = app.workerRegistry.entries.get('w0')!;
+  expect(app.workerRegistry.coolingDown(w0, 'mock-model')).toBe(true);
 });
