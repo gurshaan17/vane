@@ -1,0 +1,399 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
+import type { ListedModel } from '@gateway/shared';
+import { account, ApiError } from '../account/api.js';
+import { useSession, useUser } from '../account/session.js';
+import {
+  loadConversations,
+  saveConversations,
+  titleFrom,
+  type ChatMessage,
+  type Conversation,
+  type ReplyMeta,
+} from '../chat/history.js';
+import { streamChat } from '../chat/stream.js';
+import { Link } from '../Link.js';
+import { costMicros, perMillion, usd } from '../money.js';
+
+const MODEL_KEY = 'vane-chat-model';
+const PREFERRED = 'gemini/gemini-3.5-flash-lite';
+
+const newId = () => crypto.randomUUID();
+/** Only called from event handlers, never while rendering. */
+const timestamp = () => Date.now();
+
+function rememberedModel() {
+  try {
+    return localStorage.getItem(MODEL_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Chat with any model on the account's credit. History stays in this browser. */
+export function ChatPage() {
+  const user = useUser();
+  const { refresh } = useSession();
+  const [models, setModels] = useState<ListedModel[]>();
+  const [modelError, setModelError] = useState<string>();
+  const [model, setModel] = useState(rememberedModel);
+  const [conversations, setConversations] = useState(() =>
+    loadConversations(user.id),
+  );
+  const [activeId, setActiveId] = useState<string>();
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+
+  const active = conversations.find((c) => c.id === activeId);
+  const priced = new Map(
+    (models ?? []).flatMap((m) => (m.pricing ? [[m.id, m.pricing]] : [])),
+  );
+  const selected =
+    model && models?.some((m) => m.id === model)
+      ? model
+      : (models?.find((m) => m.id === PREFERRED) ?? models?.[0])?.id;
+
+  useEffect(() => {
+    const abort = new AbortController();
+    account
+      .models({ signal: abort.signal })
+      .then(({ data }) => setModels(data))
+      .catch((error: unknown) => {
+        if (!abort.signal.aborted)
+          setModelError(
+            error instanceof Error ? error.message : 'Could not load models',
+          );
+      });
+    return () => abort.abort();
+  }, []);
+
+  // Persist between replies, not on every streamed piece.
+  useEffect(() => {
+    if (!busy) saveConversations(user.id, conversations);
+  }, [busy, conversations, user.id]);
+
+  // Stop a reply that is still streaming when leaving the page.
+  useEffect(() => () => controller.current?.abort(), []);
+
+  // Follow the reply as it streams, unless the reader scrolled up.
+  useEffect(() => {
+    const element = scroller.current;
+    if (element && stick.current) element.scrollTop = element.scrollHeight;
+  }, [active?.messages]);
+
+  const update = (id: string, change: (c: Conversation) => Conversation) =>
+    setConversations((list) => list.map((c) => (c.id === id ? change(c) : c)));
+
+  const patchReply = (
+    id: string,
+    change: (reply: ChatMessage) => ChatMessage,
+  ) =>
+    update(id, (c) => ({
+      ...c,
+      messages: c.messages.map((m, i) =>
+        i === c.messages.length - 1 ? change(m) : m,
+      ),
+    }));
+
+  const send = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const text = draft.trim();
+    if (!text || busy || !selected) return;
+    const history = (active?.messages ?? []).filter(
+      (m) => m.content && !m.meta?.error,
+    );
+    const id = active?.id ?? newId();
+    const conversation: Conversation = {
+      id,
+      title: active?.title ?? titleFrom(text),
+      model: selected,
+      updatedAt: timestamp(),
+      messages: [
+        ...(active?.messages ?? []),
+        { role: 'user', content: text },
+        { role: 'assistant', content: '' },
+      ],
+    };
+    setConversations((list) => [
+      conversation,
+      ...list.filter((c) => c.id !== id),
+    ]);
+    setActiveId(id);
+    setDraft('');
+    setBusy(true);
+    stick.current = true;
+    const abort = new AbortController();
+    controller.current = abort;
+    let meta: ReplyMeta = {};
+    try {
+      const result = await streamChat(
+        {
+          model: selected,
+          messages: [...history, { role: 'user', content: text }].map(
+            ({ role, content }) => ({ role, content }),
+          ),
+          signal: abort.signal,
+        },
+        (piece) =>
+          patchReply(id, (reply) => ({
+            ...reply,
+            content: reply.content + piece,
+          })),
+      );
+      const pricing = result.model ? priced.get(result.model) : undefined;
+      meta = {
+        model: result.model,
+        cached: result.cached,
+        stopped: abort.signal.aborted,
+        inputTokens: result.usage?.inputTokens,
+        outputTokens: result.usage?.outputTokens,
+        costMicros: result.cached
+          ? 0
+          : result.usage && pricing
+            ? costMicros(
+                pricing,
+                result.usage.inputTokens,
+                result.usage.outputTokens,
+              )
+            : undefined,
+      };
+    } catch (error) {
+      meta = {
+        error:
+          error instanceof ApiError
+            ? error.code === 'insufficient_credits'
+              ? 'insufficient_credits'
+              : error.message
+            : 'The reply failed',
+      };
+    } finally {
+      patchReply(id, (reply) => ({ ...reply, meta }));
+      update(id, (c) => ({ ...c, updatedAt: timestamp() }));
+      controller.current = null;
+      setBusy(false);
+      void refresh();
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault();
+      void send();
+    }
+  };
+
+  const remove = (id: string) => {
+    setConversations((list) => list.filter((c) => c.id !== id));
+    if (id === activeId) setActiveId(undefined);
+  };
+
+  const chooseModel = (id: string) => {
+    setModel(id);
+    try {
+      localStorage.setItem(MODEL_KEY, id);
+    } catch {
+      // Not remembered; fine.
+    }
+  };
+
+  const total = active?.messages.reduce(
+    (sum, m) => sum + (m.meta?.costMicros ?? 0),
+    0,
+  );
+
+  return (
+    <div className="chat-page">
+      <aside className="chat-list" aria-label="Conversations">
+        <button
+          type="button"
+          className="primary new-chat"
+          disabled={busy}
+          onClick={() => setActiveId(undefined)}
+        >
+          New chat
+        </button>
+        <ul>
+          {conversations.map((c) => (
+            <li key={c.id} className={c.id === activeId ? 'current' : ''}>
+              <button
+                type="button"
+                className="chat-title"
+                disabled={busy}
+                aria-current={c.id === activeId ? 'true' : undefined}
+                onClick={() => {
+                  setActiveId(c.id);
+                  chooseModel(c.model);
+                }}
+              >
+                {c.title}
+              </button>
+              <button
+                type="button"
+                className="link-button delete-chat"
+                aria-label={`Delete “${c.title}”`}
+                disabled={busy}
+                onClick={() => remove(c.id)}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+        <p className="muted small">Chats are saved in this browser only.</p>
+      </aside>
+
+      <section className="chat">
+        <div className="chat-toolbar">
+          <label>
+            <span className="muted small">Model</span>
+            <select
+              value={selected ?? ''}
+              disabled={!models || busy}
+              onChange={(event) => chooseModel(event.target.value)}
+            >
+              {!models && <option value="">Loading models…</option>}
+              {models?.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id === 'auto'
+                    ? 'auto: Vane picks a model'
+                    : `${m.id.replace(/^[^/]+\//, '')}${
+                        m.pricing
+                          ? ` · ${perMillion(m.pricing.input_per_1m_usd)} in / ${perMillion(m.pricing.output_per_1m_usd)} out per 1M`
+                          : ''
+                      }`}
+                </option>
+              ))}
+            </select>
+          </label>
+          {total !== undefined && total > 0 && (
+            <span className="muted small chat-total">
+              This chat: {usd(total)}
+            </span>
+          )}
+        </div>
+        {modelError && (
+          <p className="form-error" role="alert">
+            {modelError}
+          </p>
+        )}
+
+        <div
+          className="messages"
+          ref={scroller}
+          onScroll={(event) => {
+            const el = event.currentTarget;
+            stick.current =
+              el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          }}
+          aria-live="polite"
+          aria-busy={busy}
+        >
+          {!active ? (
+            <div className="chat-empty">
+              <h1>Playground</h1>
+              <p className="muted">
+                Try any model. Each reply is charged to your balance at the
+                prices shown, and the cost appears under the reply.
+              </p>
+            </div>
+          ) : (
+            active.messages.map((message, index) => (
+              <Message
+                key={index}
+                message={message}
+                streaming={busy && index === active.messages.length - 1}
+              />
+            ))
+          )}
+        </div>
+
+        <form className="composer" onSubmit={(event) => void send(event)}>
+          <label className="visually-hidden" htmlFor="chat-input">
+            Message
+          </label>
+          <textarea
+            id="chat-input"
+            rows={3}
+            placeholder="Send a message. Enter to send, Shift+Enter for a new line."
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={onKeyDown}
+          />
+          {busy ? (
+            <button type="button" onClick={() => controller.current?.abort()}>
+              Stop
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="primary"
+              disabled={!draft.trim() || !selected}
+            >
+              Send
+            </button>
+          )}
+        </form>
+      </section>
+    </div>
+  );
+}
+
+function Message({
+  message,
+  streaming,
+}: {
+  message: ChatMessage;
+  streaming: boolean;
+}) {
+  const { meta } = message;
+  if (message.role === 'user')
+    return <div className="message user">{message.content}</div>;
+  return (
+    <div className="message assistant">
+      {message.content ? (
+        <div className="reply">{message.content}</div>
+      ) : streaming ? (
+        <div className="muted thinking">Thinking…</div>
+      ) : null}
+      {meta?.error === 'insufficient_credits' ? (
+        <p className="form-error" role="alert">
+          Your balance is too low for this request.{' '}
+          <Link to="/app/usage">See usage and credits</Link>
+        </p>
+      ) : meta?.error ? (
+        <p className="form-error" role="alert">
+          {meta.error}
+        </p>
+      ) : meta && !streaming ? (
+        <p className="reply-meta muted small">
+          {[
+            meta.model?.replace(/^[^/]+\//, ''),
+            meta.stopped ? 'Stopped' : undefined,
+            meta.cached
+              ? 'Cached: free'
+              : meta.inputTokens !== undefined
+                ? `${meta.inputTokens} in · ${meta.outputTokens} out tokens`
+                : undefined,
+            meta.costMicros !== undefined && !meta.cached
+              ? usd(meta.costMicros)
+              : undefined,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </p>
+      ) : null}
+    </div>
+  );
+}

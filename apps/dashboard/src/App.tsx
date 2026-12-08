@@ -6,6 +6,7 @@ import { Landing } from './pages/Landing.js';
 import { OpsDashboard } from './pages/OpsDashboard.js';
 import { Placeholder } from './pages/Placeholder.js';
 import { KeysPage } from './pages/KeysPage.js';
+import { ChatPage } from './pages/ChatPage.js';
 import { navigate, useLocation } from './router.js';
 
 const TITLES: Record<string, string> = {
@@ -38,7 +39,7 @@ function Routes() {
     case '/app/chat':
       return (
         <AppShell>
-          <Placeholder title="Playground" />
+          <ChatPage />
         </AppShell>
       );
     case '/app/keys':
