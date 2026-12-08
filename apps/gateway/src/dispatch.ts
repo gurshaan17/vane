@@ -12,6 +12,7 @@ import { DispatchQueue, QueueTimeoutError } from './queue.js';
 import { analyzeRequest, maxOutputTokens } from './analyzer.js';
 import { ModelRegistry } from './models.js';
 import { ModelSelector } from './selector.js';
+import { accountPrice, pricedModels } from './billing/pricing.js';
 import { RetryBudget, backoff, waitForRetry } from './retry.js';
 import type { ChatDispatch } from './app.js';
 import type { ChatBody } from './validation.js';
@@ -69,7 +70,12 @@ export function createWorkerDispatch(
     else for (const model of models) queue.notify(model);
   });
   const budget = new RetryBudget(config.resilience.retryBudget);
-  const models = new ModelRegistry(config.models, config.auth.keys);
+  const models = new ModelRegistry(
+    config.models,
+    config.auth.keys,
+    // Accounts pay per token, so they see only models with a price.
+    config.accounts ? pricedModels(config.models) : undefined,
+  );
   const selector = new ModelSelector(models, config.selector);
   const coalescer = new Coalescer<DispatchResult, Route>(
     () => new UpstreamError('timeout', false),
@@ -470,6 +476,7 @@ export function createWorkerDispatch(
     }
   }
 
+  const byId = new Map(config.models.map((model) => [model.id, model]));
   async function listModels(signal: AbortSignal, keyId: string) {
     signal.throwIfAborted();
     const permitted = models.permitted(keyId);
@@ -484,12 +491,23 @@ export function createWorkerDispatch(
           )
           .map((model) => model.id),
         'auto',
-      ].map((id) => ({
-        id,
-        object: 'model',
-        created: 0,
-        owned_by: 'gateway',
-      })),
+      ].map((id) => {
+        const pricing = byId.get(id)?.pricing;
+        const price = pricing && accountPrice(pricing, config.billing.markup);
+        return {
+          id,
+          object: 'model',
+          created: 0,
+          owned_by: 'gateway',
+          // USD per million tokens, markup included: what an account pays.
+          ...(price && {
+            pricing: {
+              input_per_1m_usd: price.inputPer1M,
+              output_per_1m_usd: price.outputPer1M,
+            },
+          }),
+        };
+      }),
     };
   }
 

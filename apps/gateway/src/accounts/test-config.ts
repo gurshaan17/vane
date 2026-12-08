@@ -31,6 +31,7 @@ export function accountsConfig(
           },
         ],
       },
+      // m is priced ($1 in, $4 out per million tokens); n has no price.
       models: ['m', 'n'].map((id) => ({
         id,
         capabilities: ['chat', 'streaming'],
@@ -38,6 +39,7 @@ export function accountsConfig(
         qualitySource: 'placeholder',
         quality: {},
         baseline: { ttftMs: 0, tokensPerSec: 1 },
+        ...(id === 'm' && { pricing: { inputPer1M: 1, outputPer1M: 4 } }),
       })),
       workers: [
         {

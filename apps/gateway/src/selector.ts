@@ -1,3 +1,4 @@
+import { blendedCostPer1k } from './billing/pricing.js';
 import type {
   ModelSelection,
   Priority,
@@ -56,7 +57,7 @@ export class ModelSelector {
           quality: quality ?? model.quality.chat ?? 0,
           qualityFallback: quality === undefined,
           qualitySource: model.qualitySource,
-          cost: model.costPer1kTokens,
+          cost: blendedCostPer1k(model),
           latency:
             performance.ttftMs +
             (expectedOutput / performance.tokensPerSec) * 1_000,

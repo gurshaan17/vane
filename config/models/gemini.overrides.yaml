@@ -8,7 +8,29 @@ exclude: []
 
 # Per-model fields replacing the generated placeholders. quality drives `auto`
 # routing (0–1 per task); costPer1kTokens lets it prefer cheaper models.
-models: {}
+#
+# pricing is Google's paid-tier Standard list price in USD per million tokens
+# (output includes thinking tokens), from https://ai.google.dev/gemini-api/docs/pricing
+# as of 2026-12-09. Accounts pay this plus billing.markup. A model without a
+# price is not offered to accounts: Google lists none for gemini-3.5-flash and
+# gemini-3.7-flash, and Gemma 4 is free-tier only.
+models:
+  gemini-3.1-flash-lite:
+    pricing: { inputPer1M: 0.25, outputPer1M: 1.5 }
+  gemini-3.5-flash-lite:
+    pricing: { inputPer1M: 0.3, outputPer1M: 2.5 }
+  # Promotional price through 2026-12-31; from 2027-01-01 Google charges
+  # inputPer1M 1.5 and outputPer1M 7.5. Update both models then.
+  gemini-3.6-flash:
+    pricing: { inputPer1M: 0.75, outputPer1M: 3.75 }
+  gemini-3.8-flash:
+    pricing: { inputPer1M: 0.75, outputPer1M: 3.75 }
+  gemini-4-carbon:
+    pricing: { inputPer1M: 4, outputPer1M: 20 }
+  gemini-4-hydrogen:
+    pricing: { inputPer1M: 1.5, outputPer1M: 7.5 }
+  gemini-4-neon:
+    pricing: { inputPer1M: 3, outputPer1M: 15 }
 #  gemini-3.5-flash:
 #    qualitySource: evaluation
 #    quality: { chat: 0.8, code: 0.75, reasoning: 0.7 }

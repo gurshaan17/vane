@@ -50,6 +50,9 @@ describe('configuration', () => {
       MONGODB_URI: 'mongodb://localhost',
     });
     expect(config.database?.name).toBe('vane');
+    expect(config.billing.markup).toBe(0.1);
+    // Accounts can use only priced models; at least some are priced.
+    expect(config.models.some((model) => model.pricing)).toBe(true);
     expect(config.workers).toHaveLength(1);
     const [worker] = config.workers;
     expect(worker).toMatchObject({ backend: 'gemini', apiKey: 'test-key' });

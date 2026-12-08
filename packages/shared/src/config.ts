@@ -38,6 +38,14 @@ export const modelSpecSchema = z
       .object({ ttftMs: nonnegative, tokensPerSec: positive })
       .strict(),
     costPer1kTokens: nonnegative.optional(),
+    /**
+     * The provider's list price in USD per million tokens. Accounts are billed
+     * this plus billing.markup; models without it are not offered to accounts.
+     */
+    pricing: z
+      .object({ inputPer1M: nonnegative, outputPer1M: nonnegative })
+      .strict()
+      .optional(),
   })
   .strict();
 export const workerConfigSchema = z
@@ -173,6 +181,18 @@ export const gatewayConfigSchema = z
       })
       .strict()
       .optional(),
+    billing: z
+      .object({
+        /** Added to provider prices for accounts: 0.1 charges 110% of list price. */
+        markup: z.number().finite().min(0).max(10).default(0.1),
+        /**
+         * Output tokens held from the balance when a request sets no
+         * max_tokens. The final charge uses actual usage either way.
+         */
+        defaultOutputTokens: integer.default(8192),
+      })
+      .strict()
+      .default({}),
     limits: z
       .object({
         maxGlobalInFlight: integer.default(500),

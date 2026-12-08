@@ -51,6 +51,7 @@ export function modelSnapshots(generation: Generation): AdminModel[] {
       ...(model.costPer1kTokens !== undefined && {
         costPer1kTokens: model.costPer1kTokens,
       }),
+      ...(model.pricing && { pricing: model.pricing }),
       baseline: model.baseline,
       live: registry.modelPerformance(model.id, eligible) ?? null,
       eligibleWorkers: eligible.map((entry) => entry.config.id),

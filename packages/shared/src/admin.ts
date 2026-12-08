@@ -45,6 +45,8 @@ export interface AdminModel {
   qualitySource: 'placeholder' | 'evaluation';
   quality: Partial<Record<Task, number>>;
   costPer1kTokens?: number;
+  /** Provider list price in USD per million tokens, before markup. */
+  pricing?: { inputPer1M: number; outputPer1M: number };
   baseline: { ttftMs: number; tokensPerSec: number };
   /** Live estimate once enough samples exist; otherwise null and the baseline applies. */
   live: { ttftMs: number; tokensPerSec: number } | null;
