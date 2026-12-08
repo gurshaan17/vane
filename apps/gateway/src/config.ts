@@ -1,19 +1,76 @@
 import { readFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { validateConfig, type GatewayConfig } from '@gateway/shared';
 
-export async function readConfigFile(path: string): Promise<unknown> {
+async function readYaml(path: string, what: string): Promise<unknown> {
   let source: string;
   try {
     source = await readFile(path, 'utf8');
   } catch {
-    throw new Error(`Cannot read gateway configuration: ${path}`);
+    throw new Error(`Cannot read ${what}: ${path}`);
   }
   try {
     return parse(source);
   } catch {
-    throw new Error(`Invalid YAML in gateway configuration: ${path}`);
+    throw new Error(`Invalid YAML in ${what}: ${path}`);
   }
+}
+
+const isMapping = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Sections a file listed under `include` may contribute; they append in order. */
+const INCLUDABLE = new Set(['models', 'workers']);
+
+/**
+ * Reads the gateway YAML and appends the `models` and `workers` lists of every
+ * file named under `include` (paths relative to the including file), so a
+ * generated provider catalog can live beside a hand-written config. Includes
+ * do not nest. Validation runs afterwards on the merged result.
+ */
+export async function readConfigFile(path: string): Promise<unknown> {
+  const root = await readYaml(path, 'gateway configuration');
+  if (!isMapping(root) || root.include === undefined) return root;
+  const { include, ...merged } = root;
+  if (
+    !Array.isArray(include) ||
+    !include.every((entry) => typeof entry === 'string' && entry.trim())
+  )
+    throw new Error(
+      'Invalid gateway configuration: include: Expected a list of file paths',
+    );
+  for (const entry of include as string[]) {
+    const part = await readYaml(
+      resolve(dirname(path), entry),
+      'included configuration',
+    );
+    // An empty file contributes nothing.
+    if (part === null || part === undefined) continue;
+    if (!isMapping(part))
+      throw new Error(
+        `Invalid included configuration ${entry}: Expected a mapping`,
+      );
+    for (const [key, value] of Object.entries(part)) {
+      if (!INCLUDABLE.has(key))
+        throw new Error(
+          `Invalid included configuration ${entry}: ${key}: Only models and workers can be included`,
+        );
+      if (!Array.isArray(value))
+        throw new Error(
+          `Invalid included configuration ${entry}: ${key}: Expected a list`,
+        );
+      const current = merged[key];
+      // A malformed base section is left for schema validation to report.
+      merged[key] =
+        current === undefined
+          ? value
+          : Array.isArray(current)
+            ? [...current, ...value]
+            : current;
+    }
+  }
+  return merged;
 }
 export function resolveSecrets(
   config: GatewayConfig,

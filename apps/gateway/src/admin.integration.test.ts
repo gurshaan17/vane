@@ -369,6 +369,40 @@ describe('configuration reload', () => {
     await expect(app.runtime.reload()).resolves.toMatchObject({ version: 2 });
   });
 
+  it('re-reads included catalogs on reload, adding and removing models', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'vane-reload-'));
+    closers.push(() => rm(directory, { recursive: true, force: true }));
+    const worker = await fakeWorker();
+    const path = join(directory, 'gateway.yaml');
+    const catalog = join(directory, 'catalog.yaml');
+    await writeFile(
+      path,
+      JSON.stringify(rawConfig(worker.baseUrl, { include: ['catalog.yaml'] })),
+    );
+    await writeFile(catalog, '');
+    const app = createApp(await loadConfig(path, ENV), {
+      loadConfig: () => loadConfig(path, ENV),
+    });
+    closers.push(() => app.close());
+    await app.ready();
+    const ids = () =>
+      app.runtime.current.config.models.map((model) => model.id);
+    expect(ids()).toEqual(['m']);
+    const base = rawConfig(worker.baseUrl);
+    await writeFile(
+      catalog,
+      JSON.stringify({
+        models: [{ ...base.models[0], id: 'm2' }],
+        workers: [{ ...base.workers[0], id: 'w2', models: { m2: 'm' } }],
+      }),
+    );
+    await expect(app.runtime.reload()).resolves.toMatchObject({ version: 2 });
+    expect(ids()).toEqual(['m', 'm2']);
+    await writeFile(catalog, '');
+    await expect(app.runtime.reload()).resolves.toMatchObject({ version: 3 });
+    expect(ids()).toEqual(['m']);
+  });
+
   it('refuses concurrent reloads and reloads without a source', async () => {
     const { app, reload } = await setup();
     const first = reload();

@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { fileURLToPath } from 'node:url';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { validateConfig, requestExtensionsSchema } from '@gateway/shared';
 import {
   loadConfig,
@@ -158,6 +161,109 @@ describe('configuration', () => {
     await expect(readConfigFile('/missing/config.yaml')).rejects.toThrow(
       'Cannot read gateway configuration',
     );
+  });
+});
+
+describe('included configuration files', () => {
+  const directories: string[] = [];
+  afterEach(async () => {
+    for (const directory of directories.splice(0))
+      await rm(directory, { recursive: true, force: true });
+  });
+  const spec = (id: string) => ({
+    id,
+    capabilities: ['chat'],
+    contextWindow: 8192,
+    qualitySource: 'placeholder',
+    quality: {},
+    baseline: { ttftMs: 0, tokensPerSec: 100 },
+  });
+  const worker = (id: string, model: string) => ({
+    id,
+    backend: 'mock',
+    baseUrl: 'http://127.0.0.1:8081',
+    models: { [model]: model },
+    maxConcurrency: 1,
+  });
+  /** Writes JSON (valid YAML) files into a fresh directory; returns the root path. */
+  async function files(entries: Record<string, unknown>) {
+    const directory = await mkdtemp(join(tmpdir(), 'vane-include-'));
+    directories.push(directory);
+    for (const [name, value] of Object.entries(entries)) {
+      const file = join(directory, name);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(
+        file,
+        typeof value === 'string' ? value : JSON.stringify(value),
+      );
+    }
+    return join(directory, 'gateway.yaml');
+  }
+
+  it('appends included models and workers after the base lists', async () => {
+    const path = await files({
+      'gateway.yaml': {
+        include: ['catalog/a.yaml'],
+        models: [spec('base')],
+        workers: [worker('w-base', 'base')],
+      },
+      'catalog/a.yaml': {
+        models: [spec('extra')],
+        workers: [worker('w-extra', 'extra')],
+      },
+    });
+    const config = await loadConfig(path, {});
+    expect(config.models.map((model) => model.id)).toEqual(['base', 'extra']);
+    expect(config.workers.map((entry) => entry.id)).toEqual([
+      'w-base',
+      'w-extra',
+    ]);
+    expect(config).not.toHaveProperty('include');
+  });
+
+  it('builds the whole model list from includes and skips empty files', async () => {
+    const path = await files({
+      'gateway.yaml': { include: ['models.yaml', 'empty.yaml'] },
+      'models.yaml': { models: [spec('only')], workers: [worker('w', 'only')] },
+      'empty.yaml': '',
+    });
+    const config = await loadConfig(path, {});
+    expect(config.models.map((model) => model.id)).toEqual(['only']);
+  });
+
+  it('validates the merged result, so cross-file duplicates fail', async () => {
+    const path = await files({
+      'gateway.yaml': {
+        include: ['dup.yaml'],
+        models: [spec('same')],
+        workers: [worker('w', 'same')],
+      },
+      'dup.yaml': { models: [spec('same')] },
+    });
+    await expect(loadConfig(path, {})).rejects.toThrow(
+      /models\.1\.id: Duplicate model ID or alias/,
+    );
+  });
+
+  it.each([
+    [{ include: 'one.yaml' }, /include: Expected a list of file paths/],
+    [{ include: [''] }, /include: Expected a list of file paths/],
+    [{ include: ['missing.yaml'] }, /Cannot read included configuration/],
+    [{ include: ['server.yaml'] }, /server: Only models and workers/],
+    [{ include: ['list.yaml'] }, /list\.yaml: Expected a mapping/],
+    [{ include: ['scalar.yaml'] }, /models: Expected a list/],
+  ])('rejects bad includes: %j', async (root, message) => {
+    const path = await files({
+      'gateway.yaml': {
+        ...root,
+        models: [spec('m')],
+        workers: [worker('w', 'm')],
+      },
+      'server.yaml': { server: { port: 1 } },
+      'list.yaml': [1, 2],
+      'scalar.yaml': { models: 'nope' },
+    });
+    await expect(readConfigFile(path)).rejects.toThrow(message);
   });
 });
 
