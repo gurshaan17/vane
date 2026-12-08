@@ -62,11 +62,29 @@ Build order follows workspace dependencies. Each package emits JavaScript and de
 | `GATEWAY_CONFIG` | YAML path; relative paths resolve from the process working directory | Repository `config/gateway.yaml` |
 | `PORT`           | Mock worker listening port                                           | `8081`                           |
 
-The local configuration needs no secrets. `config/deployment.example.yaml` demonstrates the full schema, including canonical model mappings and placeholder quality scores. Loading that example requires `KEY_TEAM_A_SHA256`, `KEY_BENCH_SHA256` (64 hexadecimal SHA-256 characters each), and `VLLM_API_KEY`. Its vLLM backend remains a deployment proposal: the running gateway currently requires configured workers to use `backend: mock` and rejects other backends at startup. Authentication and adaptive routing remain pending.
+The local configuration needs no secrets. `config/deployment.example.yaml` demonstrates the full schema, including canonical model mappings and placeholder quality scores. Loading that example requires `KEY_TEAM_A_SHA256`, `KEY_BENCH_SHA256` (64 hexadecimal SHA-256 characters each), and `VLLM_API_KEY`. Its vLLM backend remains a deployment proposal: the running gateway accepts `backend: mock` and `backend: gemini` workers and rejects other backends at startup. Authentication and adaptive routing remain pending.
 
 Configuration is validated before listening. Unknown fields, duplicate IDs or aliases, invalid references, nonpositive capacities/timeouts and selector weights that do not sum to one fail with field paths. Defaults are defined in `packages/shared/src/config.ts`. Worker credentials use `apiKeyEnv`; literal secrets and URL credentials are rejected. Missing required environment secrets fail startup. Do not commit `.env` files.
 
+A config may list files under `include` (paths relative to that config). Their `models` and `workers` lists are appended to its own before validation; included files may contain only those two sections and do not nest. Reloads re-read them. Workers may override `health.probeIntervalMs`, `probeTimeoutMs` and `degradedLatencyMs`; an unhealthy worker is still re-probed at the global interval.
+
 The loader separates YAML reading, schema validation and secret resolution. Call `redactConfig` before serializing a resolved configuration; it replaces API key hashes and worker credentials with `[REDACTED]`. Never log the raw resolved object.
+
+## Gemini models
+
+The gateway can serve every stable Gemini chat model your Google AI Studio key can use, named `gemini/<google name>` (for example `gemini/gemini-3.5-flash`).
+
+1. Put `GEMINI_API_KEY` in `.env` (see `.env.example`).
+2. `pnpm models:sync gemini` writes `config/models/gemini.yaml`. It lists Google's models, keeps chat models that are not preview, experimental or `-latest` aliases, and checks each with one tiny chat call. Models the key cannot call (retired, no access) are removed; a transient failure (429, 5xx, network) keeps the previous entry. Use `--dry-run` to preview and `--reload` to reload a running gateway. Do not edit the generated file; put exclusions, quality scores, prices, extra capabilities and worker settings in `config/models/gemini.overrides.yaml`.
+3. `pnpm build && pnpm start:gemini` (or `pnpm dev:gemini`) starts the gateway with `config/gateway.gemini.yaml`, loading `.env`.
+
+```sh
+curl http://localhost:8080/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -d '{"model":"gemini/gemini-3.5-flash","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+The `gemini` backend talks to Google's OpenAI-compatible endpoint with the key as a bearer token, requires HTTPS outside loopback, uses one `/models` call as its health probe (once a minute while serving) and asks for stream usage so token quotas use real counts. Generated specs carry placeholder quality, so `auto` mostly chooses on latency and cost until overrides add real scores. Gemini models advertise chat, streaming, vision, tools and JSON mode; Gemma models chat and streaming only, and include their reasoning inline in the reply. With no `auth.keys`, anyone who can reach the gateway spends your quota.
 
 ## HTTP request lifecycle
 
@@ -100,15 +118,18 @@ The adapter removes the `gateway` body field and preserves other inference field
 
 ## Workspace commands
 
-| Command             | Purpose                                              |
-| ------------------- | ---------------------------------------------------- |
-| `pnpm build`        | Build packages in dependency order                   |
-| `pnpm typecheck`    | Check TypeScript without emitting output             |
-| `pnpm lint`         | Run ESLint with TypeScript rules                     |
-| `pnpm format`       | Format supported repository files                    |
-| `pnpm format:check` | Check formatting                                     |
-| `pnpm test`         | Run configuration and HTTP lifecycle tests           |
-| `pnpm test:smoke`   | Build and test compiled services with the OpenAI SDK |
+| Command                   | Purpose                                              |
+| ------------------------- | ---------------------------------------------------- |
+| `pnpm build`              | Build packages in dependency order                   |
+| `pnpm typecheck`          | Check TypeScript without emitting output             |
+| `pnpm lint`               | Run ESLint with TypeScript rules                     |
+| `pnpm format`             | Format supported repository files                    |
+| `pnpm format:check`       | Check formatting                                     |
+| `pnpm test`               | Run configuration and HTTP lifecycle tests           |
+| `pnpm test:smoke`         | Build and test compiled services with the OpenAI SDK |
+| `pnpm models:sync gemini` | Regenerate the Gemini model catalog                  |
+| `pnpm start:gemini`       | Start the compiled gateway serving Gemini models     |
+| `pnpm dev:gemini`         | Watch the gateway serving Gemini models              |
 
 The current tests cover configuration, lifecycle behavior, SDK JSON compatibility, model mapping, safe forwarding, error classification, keep-alive reuse and cancellation/cleanup. HTTP tests bind temporary loopback ports. `pnpm test:smoke` starts both compiled services on available local ports with temporary configuration, checks SDK chat/model listing and unknown-model errors, then verifies gateway SIGTERM shutdown and removes its temporary files. Streaming tests cover split UTF-8/SSE boundaries, bounded inspection, missing terminal markers, cancellation, backpressure and timeouts. The compiled smoke check also verifies SDK streaming and usage.
 
@@ -196,9 +217,11 @@ Send `model: auto` with `x-gateway-priority` or `gateway.priority` set to `low_l
 
 `resilience.maxAttempts` defaults to 2, including the original dispatch. Connect timeout bounds opening a connection; `firstByteTimeoutMs` bounds each attempt from dispatch until its first upstream body bytes, including header and pool waits. Streaming waits for and preserves the first chunk before exposing the response to the proxy. After that, the proxy owns stream-idle/client-stall timers, heartbeats and error framing; it never retries. JSON body completion remains bounded by the request's total deadline. Caller deadlines and disconnects cover attempts and backoff.
 
-Before a response starts, retryable transport failures, connect/first-byte timeouts and upstream 429/502/503/504 may retry on a different eligible worker. Non-retryable HTTP statuses, malformed responses, client cancellation and started SSE responses never retry. If workers or attempts are exhausted, the last upstream error remains 502 `upstream_error` or 504 `upstream_timeout`. Each failed attempt releases its reservation and records its own outcome before another starts. Upstream 4xx does not count as a worker failure, even when 429 is retryable; client cancellation is excluded from worker error statistics.
+Before a response starts, retryable transport failures, connect/first-byte timeouts and upstream 429/502/503/504 may retry on a different eligible worker. Non-retryable HTTP statuses, malformed responses, client cancellation and started SSE responses never retry. If workers or attempts are exhausted, the last upstream error remains 502 `upstream_error` or 504 `upstream_timeout`.
 
-Backoff uses full jitter with a 50ms exponential base and a 500ms cap. Valid Retry-After seconds or HTTP dates set a minimum wait; values requiring over 500ms cause the gateway to return the upstream failure instead of retrying early. Invalid/past values are ignored. Backoff is abortable, and a retry that cannot fit within the remaining deadline is skipped.
+An upstream 429 pauses only that model on that worker, for the provider's delay (Retry-After, or Google's `RetryInfo.retryDelay`) or `resilience.upstreamRateLimit.defaultCooldownMs` (15000), capped by `maxCooldownMs` (900000). The worker's other models keep serving, `auto` fails over to the next ranked model immediately, and while every worker for a model is paused the gateway answers 429 `upstream_rate_limited` with `retry-after` without calling upstream. Active pauses appear as `rateLimitedModels` in `/admin/workers`. Each failed attempt releases its reservation and records its own outcome before another starts. Upstream 4xx does not count as a worker failure, even when 429 is retryable; client cancellation is excluded from worker error statistics.
+
+Backoff uses full jitter with a 50ms exponential base and a 500ms cap. Valid Retry-After seconds or HTTP dates set a minimum wait; values requiring over 500ms cause the gateway to return the upstream failure instead of retrying early (429s instead pause the model, as above). Invalid/past values are ignored. Backoff is abortable, and a retry that cannot fit within the remaining deadline is skipped.
 
 One process-wide budget per gateway dispatch instance limits retries over `resilience.retryBudget.windowMs` (default 10000). It allows `max(minRetries, floor(originalRequests * ratio))` retries in that window, with `ratio: 0.1` and `minRetries: 1` by default. The one-retry minimum supports low-traffic recovery. Set `minRetries: 0` for strict proportional budgeting, or both ratio and minimum to zero to disable retries. Budget is consumed only after reserving an eligible retry worker and immediately before dispatch; concurrent retry attempts share the same allowance. `x-gateway-attempts` and finalized decision records report actual upstream attempts.
 

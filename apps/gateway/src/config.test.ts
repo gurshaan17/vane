@@ -41,6 +41,24 @@ describe('configuration', () => {
     expect(config.server.adminHost).toBe('0.0.0.0');
     expect(config.observability.otlpEndpoint).toBe('http://jaeger:4318');
   });
+  it('loads the Gemini configuration with its generated catalog', async () => {
+    const path = fileURLToPath(
+      new URL('../../../config/gateway.gemini.yaml', import.meta.url),
+    );
+    const config = await loadConfig(path, { GEMINI_API_KEY: 'test-key' });
+    expect(config.workers).toHaveLength(1);
+    const [worker] = config.workers;
+    expect(worker).toMatchObject({ backend: 'gemini', apiKey: 'test-key' });
+    expect(config.models.length).toBeGreaterThan(0);
+    for (const model of config.models) {
+      expect(model.id).toMatch(/^gemini\/(gemini|gemma)-/);
+      expect(model.id).not.toMatch(/preview|experimental|latest/);
+      expect(worker.models[model.id]).toBe(model.id.slice('gemini/'.length));
+    }
+    await expect(loadConfig(path, {})).rejects.toThrow(
+      /environment variable GEMINI_API_KEY/,
+    );
+  });
   it('loads deployment with environment secrets and redacts all resolved values', async () => {
     const env = {
       KEY_TEAM_A_SHA256: 'a'.repeat(64),

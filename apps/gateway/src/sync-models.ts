@@ -114,7 +114,10 @@ async function main() {
   await mkdir(dirname(outPath), { recursive: true });
   // Write then rename, so a reload never reads a half-written catalog.
   const temporary = `${outPath}.tmp-${process.pid}`;
-  await writeFile(temporary, header + stringify(catalog, { lineWidth: 0 }));
+  await writeFile(
+    temporary,
+    header + stringify(catalog, { lineWidth: 0, aliasDuplicateObjects: false }),
+  );
   await rename(temporary, outPath);
   console.log(`\nWrote ${show(outPath)}.`);
 

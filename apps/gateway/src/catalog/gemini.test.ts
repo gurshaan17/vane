@@ -183,8 +183,8 @@ describe('syncing the catalog', () => {
         maxConcurrency: 2,
         health: {
           probeIntervalMs: 30000,
-          probeTimeoutMs: 5000,
-          degradedLatencyMs: 3000,
+          probeTimeoutMs: 10000,
+          degradedLatencyMs: 5000,
         },
         models: {
           'gemini/gemini-3.5-flash': 'gemini-3.5-flash',

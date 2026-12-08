@@ -1,0 +1,11 @@
+# Gateway serving every Gemini model in config/models/gemini.yaml as gemini/<name>.
+# Needs GEMINI_API_KEY (from .env). Regenerate the catalog with `pnpm models:sync gemini`.
+# With no auth.keys the gateway runs open: anyone who can reach it spends your Gemini quota.
+server:
+  port: 8080
+  adminPort: 8082
+include:
+  - models/gemini.yaml
+resilience:
+  # Thinking models can spend well over 30 s before the first byte of a JSON reply.
+  firstByteTimeoutMs: 90000

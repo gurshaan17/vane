@@ -210,15 +210,24 @@ export class WorkerRegistry {
           () => {
             void this.probe(id);
           },
-          Math.max(
-            1,
-            this.health(entry).probeIntervalMs * (0.9 + this.random() * 0.2),
-          ),
+          Math.max(1, this.probeInterval(entry) * (0.9 + this.random() * 0.2)),
         );
         probe.timer.unref();
       }
     });
     return probe.pending;
+  }
+
+  /**
+   * A slower per-worker cadence applies only while the worker serves: an
+   * unhealthy one is re-probed at the global interval, so one slow probe
+   * (e.g. at startup) does not keep a hosted API out of rotation for minutes.
+   */
+  private probeInterval(entry: WorkerEntry) {
+    const interval = this.health(entry).probeIntervalMs;
+    return entry.state.health === 'unhealthy'
+      ? Math.min(interval, this.config.health.probeIntervalMs)
+      : interval;
   }
 
   /** Global health settings with this worker's overrides applied. */

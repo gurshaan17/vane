@@ -333,6 +333,43 @@ describe('gemini through the gateway', () => {
   });
 });
 
+describe('probe cadence for hosted workers', () => {
+  it('re-probes an unhealthy worker at the global interval, then slows down', async () => {
+    vi.useFakeTimers();
+    closers.push(async () => vi.useRealTimers());
+    const config = settings('http://127.0.0.1:9/v1beta/openai', {
+      health: { probeIntervalMs: 60000 },
+    });
+    let up = false;
+    const calls: number[] = [];
+    const registry = new WorkerRegistry(config, () => ({
+      chat: vi.fn(),
+      chatStream: vi.fn(),
+      listModels: vi.fn(),
+      health: vi.fn(),
+      probe: async () => {
+        calls.push(Date.now());
+        if (!up) throw new Error('slow first probe');
+        return { ok: true, latencyMs: 1, models: ['gemini-flash-x'] };
+      },
+      close: async () => {},
+    }));
+    closers.push(() => registry.close());
+    const startedAt = Date.now();
+    await registry.probe('gemini-1');
+    expect(registry.entries.get('gemini-1')!.state.health).toBe('unhealthy');
+    up = true;
+    // Global default is 5 s (±10%): recovery needs two successes, ~11 s, not ~2 min.
+    await vi.advanceTimersByTimeAsync(11000);
+    expect(calls).toHaveLength(3);
+    expect(registry.eligible('gemini/flash')).toHaveLength(1);
+    // Back in rotation, the worker's own 60 s cadence applies again.
+    await vi.advanceTimersByTimeAsync(50000);
+    expect(calls).toHaveLength(3);
+    expect(Date.now() - startedAt).toBe(61000);
+  });
+});
+
 describe('upstream rate limits', () => {
   const twoModels = (baseUrl: string, extra: Record<string, unknown> = {}) =>
     resolveSecrets(

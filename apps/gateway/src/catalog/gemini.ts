@@ -255,11 +255,12 @@ export function buildCatalog(
     baseUrl: `${GEMINI_API_BASE}/openai`,
     apiKeyEnv: API_KEY_ENV,
     maxConcurrency: overrides.worker.maxConcurrency ?? 8,
-    // Google is probed once a minute; /models takes 0.3–0.9 s from here.
+    // Probed once a minute while serving; /models usually takes 0.2–0.9 s
+    // but a cold call has taken 4 s, so the timeout leaves room for that.
     health: {
       probeIntervalMs: 60_000,
-      probeTimeoutMs: 5_000,
-      degradedLatencyMs: 3_000,
+      probeTimeoutMs: 10_000,
+      degradedLatencyMs: 5_000,
       ...overrides.worker.health,
     },
     models: Object.fromEntries(

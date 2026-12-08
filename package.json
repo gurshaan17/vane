@@ -5,7 +5,9 @@
   "scripts": {
     "build": "pnpm -r build",
     "dev": "pnpm --filter @gateway/shared build && pnpm --parallel --filter @gateway/mock-worker --filter @gateway/service dev",
+    "dev:gemini": "pnpm --filter @gateway/shared build && pnpm --filter @gateway/service dev:gemini",
     "start:gateway": "pnpm --filter @gateway/service start",
+    "start:gemini": "pnpm --filter @gateway/service start:gemini",
     "start:mock": "pnpm --filter @gateway/mock-worker start",
     "lint": "eslint .",
     "format": "prettier --write .",
