@@ -173,4 +173,61 @@ export function accountStoreContract(
       await store.listLedger(user.id, { limit: 10, before: 'bad' }),
     ).toEqual([]);
   });
+
+  it('holds credit atomically and settles each hold once', async () => {
+    const user = await store.createUser({
+      email: 'h@example.com',
+      passwordHash: 'h',
+      createdAt: new Date(),
+      grant: 1000,
+    });
+    const hold = (id: string, amount: number, at = new Date(clock.now)) => ({
+      id,
+      amount,
+      at,
+    });
+    // Ten concurrent holds of 300 against 1000: exactly three succeed.
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        store.hold(user.id, hold(`h${i}`, 300)),
+      ),
+    );
+    expect(results.filter(Boolean)).toHaveLength(3);
+    expect((await store.findUserById(user.id))?.balance).toBe(100);
+    const held = results.flatMap((ok, i) => (ok ? [hold(`h${i}`, 300)] : []));
+
+    const entry = { at: new Date(clock.now), requestId: 'r1', model: 'm' };
+    expect(await store.settle(user.id, held[0], 120, entry)).toBe(280);
+    // Settling the same hold again changes nothing.
+    expect(await store.settle(user.id, held[0], 120, entry)).toBeUndefined();
+    // A charge above the hold leaves a debt.
+    expect(await store.settle(user.id, held[1], 500, entry)).toBe(80);
+    expect(await store.settle(user.id, held[2], 0, entry)).toBe(380);
+    const charges = (await store.listLedger(user.id, { limit: 10 })).filter(
+      (e) => e.reason === 'request',
+    );
+    expect(charges.map((e) => e.delta).sort()).toEqual([-120, -500]);
+    expect(charges[0]).toMatchObject({ requestId: 'r1', model: 'm' });
+    expect(await store.staleHolds(new Date(clock.now + 1), 10)).toEqual([]);
+
+    expect(await store.hold(user.id, hold('big', 381))).toBe(false);
+    expect(await store.hold('000000000000000000000000', hold('x', 1))).toBe(
+      false,
+    );
+  });
+
+  it('finds holds older than a cutoff', async () => {
+    const user = await store.createUser({
+      email: 'o@example.com',
+      passwordHash: 'h',
+      createdAt: new Date(),
+      grant: 1000,
+    });
+    const old = { id: 'old', amount: 10, at: new Date(clock.now - 60_000) };
+    const fresh = { id: 'fresh', amount: 10, at: new Date(clock.now) };
+    await store.hold(user.id, old);
+    await store.hold(user.id, fresh);
+    const stale = await store.staleHolds(new Date(clock.now - 30_000), 10);
+    expect(stale).toEqual([{ userId: user.id, hold: old }]);
+  });
 }

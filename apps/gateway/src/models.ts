@@ -40,6 +40,11 @@ export class ModelRegistry {
       );
   }
 
+  /** A model by canonical id or alias. */
+  find(name: string): ModelSpec | undefined {
+    return this.byName.get(name);
+  }
+
   /** Undefined means every configured model is permitted. */
   permitted(keyId: string): ReadonlySet<string> | undefined {
     if (keyId.startsWith(ACCOUNT_PREFIX)) return this.accountModels;

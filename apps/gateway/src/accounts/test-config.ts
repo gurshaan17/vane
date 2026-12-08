@@ -107,6 +107,9 @@ export async function fakeWorker(): Promise<FakeWorker> {
           return;
         }
         reply.raw.write(chunk({ content: word }));
+        // Let a stream that will break reach the client before it does.
+        if (worker.breakAfter !== undefined)
+          await new Promise((resolve) => setTimeout(resolve, 20));
       }
       if (worker.usage)
         reply.raw.write(

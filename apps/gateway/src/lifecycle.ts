@@ -40,6 +40,10 @@ export class RequestLifecycle {
   generation?: FinalizedRequest['generation'];
   decision?: DecisionRecord;
   streaming = false;
+  /** Count generated characters of a stream, for billing without usage. */
+  meterOutput = false;
+  /** Generated characters streamed to the client, when metered. */
+  outputChars = 0;
   /**
    * Set for API routes. Every API request then finalizes with a decision
    * record, including ones rejected before analysis (authentication, schema,

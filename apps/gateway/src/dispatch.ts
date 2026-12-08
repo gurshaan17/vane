@@ -13,6 +13,7 @@ import { analyzeRequest, maxOutputTokens } from './analyzer.js';
 import { ModelRegistry } from './models.js';
 import { ModelSelector } from './selector.js';
 import { accountPrice, pricedModels } from './billing/pricing.js';
+import { maxPricing } from './billing/service.js';
 import { RetryBudget, backoff, waitForRetry } from './retry.js';
 import type { ChatDispatch } from './app.js';
 import type { ChatBody } from './validation.js';
@@ -511,9 +512,24 @@ export function createWorkerDispatch(
     };
   }
 
+  /**
+   * The price to hold credit at before dispatch: the requested model's, or
+   * for auto the highest among the models this key may use.
+   */
+  function holdPricing(name: string, keyId: string) {
+    if (name !== 'auto') return models.find(name)?.pricing;
+    const permitted = models.permitted(keyId);
+    return maxPricing(
+      config.models.filter((model) => !permitted || permitted.has(model.id)),
+    );
+  }
+
   return {
     chat,
     listModels,
+    holdPricing,
+    /** A model's list price by canonical id. */
+    pricingOf: (id: string) => byId.get(id)?.pricing,
     registry,
     coalescer,
     queue,

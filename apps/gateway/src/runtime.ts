@@ -19,6 +19,7 @@ import { Database } from './db.js';
 import { AccountService } from './accounts/service.js';
 import type { AccountStore } from './accounts/store.js';
 import { MongoAccountStore } from './accounts/mongo-store.js';
+import { BillingService } from './billing/service.js';
 
 export type WorkerDispatch = ReturnType<typeof createWorkerDispatch>;
 
@@ -90,6 +91,7 @@ export interface RuntimeOptions {
   accountStore?: AccountStore;
   log?: {
     info(object: unknown, message: string): void;
+    warn?(object: unknown, message: string): void;
     error(object: unknown, message: string): void;
   };
 }
@@ -115,6 +117,8 @@ export class Runtime {
   readonly database?: Database;
   /** Present when the configuration has an accounts section. */
   readonly accounts?: AccountService;
+  /** Charges accounts for requests; present with accounts. */
+  readonly billing?: BillingService;
 
   constructor(
     config: ResolvedConfig,
@@ -144,8 +148,20 @@ export class Runtime {
     const store =
       options.accountStore ??
       (this.database && new MongoAccountStore(this.database.db));
-    if (config.accounts && store)
+    if (config.accounts && store) {
       this.accounts = new AccountService(store, config.accounts);
+      const log = options.log;
+      this.billing = new BillingService(
+        store,
+        {
+          error: (object, message) => log?.error(object, message),
+          warn: (object, message) =>
+            (log?.warn ?? log?.error)?.call(log, object, message),
+        },
+        // Requests end by their deadline, so an older hold is abandoned.
+        Math.max(600_000, 2 * config.server.defaultTimeoutMs),
+      );
+    }
     this.cacheInjected = options.cacheStore !== undefined;
     this.cache =
       options.cacheStore ?? new MemoryCacheStore(cacheLimits(config));
@@ -207,6 +223,7 @@ export class Runtime {
   async start() {
     this.loop.start();
     await this.database?.start();
+    this.billing?.start();
     await this.current.dispatch.registry.start();
   }
 
@@ -369,6 +386,8 @@ export class Runtime {
           return generation.closed;
         }),
       );
+      // Settlements in flight write to the database, so they finish first.
+      await this.billing?.drain();
       await this.database?.close();
       // Flush buffered spans last, so spans from the final requests are exported.
       await this.telemetry.shutdown();

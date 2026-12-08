@@ -16,7 +16,11 @@ export const INDEXES: Record<
   (typeof COLLECTIONS)[keyof typeof COLLECTIONS],
   IndexDescription[]
 > = {
-  users: [{ key: { email: 1 }, name: 'email_unique', unique: true }],
+  users: [
+    { key: { email: 1 }, name: 'email_unique', unique: true },
+    // Finds holds left behind by a crashed gateway.
+    { key: { 'holds.at': 1 }, name: 'holds_at', sparse: true },
+  ],
   sessions: [
     { key: { tokenHash: 1 }, name: 'tokenHash_unique', unique: true },
     // MongoDB deletes a session shortly after its expiresAt passes.
@@ -29,12 +33,12 @@ export const INDEXES: Record<
   ],
   ledger: [
     { key: { userId: 1, at: -1 }, name: 'userId_at' },
-    // A request is charged at most once, even if settlement is retried.
+    // A hold is charged at most once, even if settlement is retried.
     {
-      key: { requestId: 1, reason: 1 },
-      name: 'requestId_reason_unique',
+      key: { holdId: 1 },
+      name: 'holdId_unique',
       unique: true,
-      partialFilterExpression: { requestId: { $type: 'string' } },
+      partialFilterExpression: { holdId: { $type: 'string' } },
     },
   ],
 };

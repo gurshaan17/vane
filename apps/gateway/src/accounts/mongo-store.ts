@@ -5,6 +5,7 @@ import {
   KeyLimitError,
   type AccountStore,
   type ApiKeyRecord,
+  type Hold,
   type LedgerEntry,
   type NewLedgerEntry,
   type UserRecord,
@@ -19,6 +20,8 @@ interface UserDocument {
   createdAt: Date;
   /** Micro-dollars, after open holds. */
   balance: number;
+  /** Credit set aside for in-flight requests. */
+  holds?: Hold[];
 }
 type LedgerDocument = Omit<LedgerEntry, 'id' | 'userId'> & {
   _id: ObjectId;
@@ -240,6 +243,68 @@ export class MongoAccountStore implements AccountStore {
       .limit(options.limit)
       .toArray();
     return documents.map(toEntry);
+  }
+
+  async hold(userId: string, hold: Hold) {
+    const _id = objectId(userId);
+    if (!_id) return false;
+    // One document, one update: the balance check and the debit cannot interleave.
+    const result = await this.users.updateOne(
+      { _id, status: 'active', balance: { $gte: hold.amount } },
+      { $inc: { balance: -hold.amount }, $push: { holds: hold } },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  async settle(
+    userId: string,
+    hold: Hold,
+    charge: number,
+    entry: Omit<NewLedgerEntry, 'delta' | 'reason' | 'balanceAfter' | 'holdId'>,
+  ) {
+    const _id = objectId(userId);
+    if (!_id) return undefined;
+    // Matching on the hold makes this idempotent: a second settle finds nothing.
+    const document = await this.users.findOneAndUpdate(
+      { _id, 'holds.id': hold.id },
+      {
+        $pull: { holds: { id: hold.id } },
+        $inc: { balance: hold.amount - charge },
+      },
+      { returnDocument: 'after', projection: { balance: 1 } },
+    );
+    if (!document) return undefined;
+    if (charge > 0)
+      try {
+        await this.record(_id, {
+          ...entry,
+          delta: -charge,
+          reason: 'request',
+          balanceAfter: document.balance,
+        });
+      } catch (error) {
+        // The unique request index already holds this charge.
+        if (
+          !(error instanceof MongoServerError && error.code === DUPLICATE_KEY)
+        )
+          throw error;
+      }
+    return document.balance;
+  }
+
+  async staleHolds(before: Date, limit: number) {
+    const documents = await this.users
+      .find(
+        { holds: { $elemMatch: { at: { $lt: before } } } },
+        { projection: { holds: 1 } },
+      )
+      .limit(limit)
+      .toArray();
+    return documents.flatMap((document) =>
+      (document.holds ?? [])
+        .filter((hold) => hold.at < before)
+        .map((hold) => ({ userId: document._id.toHexString(), hold })),
+    );
   }
 
   protected async record(userId: ObjectId, entry: NewLedgerEntry) {

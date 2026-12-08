@@ -3,6 +3,7 @@ import {
   KeyLimitError,
   type AccountStore,
   type ApiKeyRecord,
+  type Hold,
   type LedgerEntry,
   type NewLedgerEntry,
   type SessionRecord,
@@ -22,6 +23,7 @@ export class MemoryAccountStore implements AccountStore {
   readonly sessions = new Map<string, SessionRecord>();
   readonly apiKeys = new Map<string, ApiKeyRecord & { revokedAt?: Date }>();
   readonly ledger: LedgerEntry[] = [];
+  readonly holds = new Map<string, Hold[]>();
   private sequence = 0;
 
   /** Increasing ids, so they sort like MongoDB ObjectIds created in order. */
@@ -158,5 +160,46 @@ export class MemoryAccountStore implements AccountStore {
       .reverse()
       .slice(0, options.limit)
       .map((entry) => ({ ...entry }));
+  }
+
+  async hold(userId: string, hold: Hold) {
+    const user = this.users.get(userId);
+    if (!user || user.status !== 'active' || user.balance < hold.amount)
+      return false;
+    user.balance -= hold.amount;
+    this.holds.set(userId, [...(this.holds.get(userId) ?? []), { ...hold }]);
+    return true;
+  }
+
+  async settle(
+    userId: string,
+    hold: Hold,
+    charge: number,
+    entry: Omit<NewLedgerEntry, 'delta' | 'reason' | 'balanceAfter' | 'holdId'>,
+  ) {
+    const user = this.users.get(userId);
+    const holds = this.holds.get(userId) ?? [];
+    const index = holds.findIndex((open) => open.id === hold.id);
+    if (!user || index < 0) return undefined;
+    holds.splice(index, 1);
+    user.balance += hold.amount - charge;
+    if (charge > 0)
+      this.record(userId, {
+        ...entry,
+        delta: -charge,
+        reason: 'request',
+        holdId: hold.id,
+        balanceAfter: user.balance,
+      });
+    return user.balance;
+  }
+
+  async staleHolds(before: Date, limit: number) {
+    const stale: Array<{ userId: string; hold: Hold }> = [];
+    for (const [userId, holds] of this.holds)
+      for (const hold of holds)
+        if (hold.at < before && stale.length < limit)
+          stale.push({ userId, hold: { ...hold } });
+    return stale;
   }
 }

@@ -16,8 +16,18 @@ export class SSEInspector {
   dataSeen = false;
   tokenSeen = false;
 
-  /** Optional observer for every event's data payload, e.g. cache capture. */
-  constructor(private readonly onData?: (data: string) => void) {}
+  /** Characters of generated text and reasoning seen, when counting. */
+  outputChars = 0;
+
+  /**
+   * `onData` observes every event's data payload, e.g. for cache capture.
+   * `countOutput` parses every event to count generated characters, so a
+   * stream that ends without usage can still be billed approximately.
+   */
+  constructor(
+    private readonly onData?: (data: string) => void,
+    private readonly countOutput = false,
+  ) {}
 
   push(chunk: Buffer) {
     this.pending += this.decoder.write(chunk);
@@ -36,7 +46,11 @@ export class SSEInspector {
       this.dataSeen = true;
       this.onData?.(data);
       if (data.trim() === '[DONE]') this.done = true;
-      else if (!this.tokenSeen || data.includes('"usage"')) {
+      else if (
+        this.countOutput ||
+        !this.tokenSeen ||
+        data.includes('"usage"')
+      ) {
         try {
           const parsed = JSON.parse(data);
           if (
@@ -45,6 +59,15 @@ export class SSEInspector {
             !Array.isArray(parsed.usage)
           )
             this.usage = parsed.usage;
+          if (this.countOutput && Array.isArray(parsed?.choices))
+            for (const choice of parsed.choices) {
+              const delta = choice?.delta;
+              for (const field of ['content', 'reasoning_content', 'refusal'])
+                if (typeof delta?.[field] === 'string')
+                  this.outputChars += delta[field].length;
+              if (Array.isArray(delta?.tool_calls))
+                this.outputChars += JSON.stringify(delta.tool_calls).length;
+            }
           if (Array.isArray(parsed?.choices))
             this.tokenSeen ||= parsed.choices.some(
               (
@@ -80,7 +103,7 @@ export async function proxyStream(
   headers?: Record<string, string>,
   onData?: (data: string) => void,
 ): Promise<boolean> {
-  const inspector = new SSEInspector(onData);
+  const inspector = new SSEInspector(onData, lifecycle.meterOutput);
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   let heartbeat: NodeJS.Timeout | undefined;
@@ -128,6 +151,7 @@ export async function proxyStream(
       if (inspector.dataSeen && lifecycle.ttftMs === undefined)
         lifecycle.ttftMs = Date.now() - lifecycle.startedAt;
       lifecycle.usage = inspector.usage;
+      lifecycle.outputChars = inspector.outputChars;
       if (!reply.raw.headersSent) {
         reply.headers(headers ?? {});
         reply.type('text/event-stream');

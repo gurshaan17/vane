@@ -32,6 +32,8 @@ import type { LoopMonitor } from './loop.js';
 import type { Coalescer } from './coalescer.js';
 import { registerAccountRoutes } from './accounts/routes.js';
 import { authenticateRequest } from './accounts/principal.js';
+import { chargeMicros } from './billing/pricing.js';
+import { meteredUsage } from './billing/service.js';
 import type { AccountStore } from './accounts/store.js';
 
 declare module 'fastify' {
@@ -513,6 +515,57 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
       ),
     );
     reply.headers(ticket.headers());
+    // Accounts pay per token: hold the worst case now, settle actual usage at the end.
+    const billing = runtime.billing;
+    const pricing =
+      principal.account &&
+      billing &&
+      workerDispatch.holdPricing(body.model, principal.keyId);
+    if (billing && pricing) {
+      const { markup, defaultOutputTokens } = config.billing;
+      const hold = await billing.hold(
+        principal,
+        chargeMicros(
+          pricing,
+          markup,
+          analysis.estimatedPromptTokens,
+          maxOutputTokens(body) || defaultOutputTokens,
+        ),
+      );
+      lifecycle.meterOutput = stream;
+      lifecycle.addFinalizer((result) => {
+        const decision = result.decision;
+        const model = decision?.modelSelected;
+        const price = model ? workerDispatch.pricingOf(model) : undefined;
+        // Nothing reached a worker, or the caller shared another request's
+        // execution (like a cache hit): no charge.
+        const billable =
+          price && decision?.workerId !== undefined && !decision.coalesced;
+        const metered = billable
+          ? (meteredUsage(result.usage) ??
+            // No usage (a stream cut short): about four characters per token.
+            (lifecycle.outputChars > 0
+              ? {
+                  inputTokens: analysis.estimatedPromptTokens,
+                  outputTokens: Math.ceil(lifecycle.outputChars / 4),
+                }
+              : undefined))
+          : undefined;
+        void billing.settle(
+          principal,
+          hold,
+          metered && price
+            ? chargeMicros(
+                price,
+                markup,
+                metered.inputTokens,
+                metered.outputTokens,
+              )
+            : 0,
+          { requestId: request.id, ...(model && { model }), ...metered },
+        );
+      });
+    }
     const result = await dispatch(
       gatewayRequest,
       extensions,
@@ -558,6 +611,8 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     const usage = (result.body as { usage?: unknown } | null)?.usage;
     if (usage && typeof usage === 'object' && !Array.isArray(usage))
       lifecycle.usage = usage as Record<string, unknown>;
+    else if (principal.account)
+      lifecycle.outputChars = completionChars(result.body);
     if (cacheKey && modelUsed && result.statusCode === 200) {
       // Coalesced callers share one body; the first to arrive stores it.
       const entry = cache.get(cacheKey)
@@ -573,6 +628,23 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
     return reply.code(result.statusCode).send(result.body);
   });
   return app;
+}
+
+/** Generated characters in a JSON completion, for billing when usage is missing. */
+function completionChars(body: unknown) {
+  const choices = (body as { choices?: unknown } | null)?.choices;
+  if (!Array.isArray(choices)) return 0;
+  let chars = 0;
+  for (const choice of choices) {
+    const message = (choice as { message?: Record<string, unknown> } | null)
+      ?.message;
+    for (const field of ['content', 'reasoning_content', 'refusal'])
+      if (typeof message?.[field] === 'string')
+        chars += (message[field] as string).length;
+    if (Array.isArray(message?.tool_calls))
+      chars += JSON.stringify(message.tool_calls).length;
+  }
+  return chars;
 }
 
 function includeUsage(body: Record<string, unknown>) {
