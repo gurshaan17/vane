@@ -20,6 +20,14 @@ import {
   type UserStatus,
 } from './store.js';
 import { TtlCache } from './ttl-cache.js';
+import {
+  MAX_CHATS,
+  chatId,
+  chatNotFound,
+  parseChat,
+  publicChat,
+  publicChatSummary,
+} from './chats.js';
 import { MICROS_PER_USD } from '../billing/pricing.js';
 
 export type AccountsConfig = NonNullable<ResolvedConfig['accounts']>;
@@ -482,6 +490,41 @@ export class AccountService {
       entries: entries.map(publicEntry),
       next: entries.length === limit ? entries[entries.length - 1].id : null,
     };
+  }
+
+  // Playground conversations.
+
+  async listChats(userId: string) {
+    return {
+      chats: (await this.store.listChats(userId, MAX_CHATS)).map(
+        publicChatSummary,
+      ),
+    };
+  }
+
+  async chat(userId: string, id: string) {
+    const chat = await this.store.findChat(userId, chatId(id));
+    if (!chat) throw chatNotFound();
+    return { chat: publicChat(chat) };
+  }
+
+  /** Create or replace a conversation; the server's clock orders the list. */
+  async saveChat(userId: string, id: string, body: Record<string, unknown>) {
+    const chat = await this.store.saveChat(
+      {
+        id: chatId(id),
+        userId,
+        ...parseChat(body),
+        updatedAt: new Date(this.now()),
+      },
+      MAX_CHATS,
+    );
+    return { chat: publicChatSummary(chat) };
+  }
+
+  async deleteChat(userId: string, id: string) {
+    if (!(await this.store.deleteChat(userId, chatId(id))))
+      throw chatNotFound();
   }
 
   get sessionMaxAgeSeconds() {

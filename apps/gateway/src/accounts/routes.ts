@@ -7,9 +7,11 @@ import {
   sessionCookie,
   sessionToken,
 } from './http.js';
+import { CHAT_LIMITS } from './chats.js';
 import { publicUser, type AccountService } from './service.js';
 
 type KeyParams = { Params: { id: string } };
+type ChatParams = { Params: { id: string } };
 
 /** Public account routes under /account. Sessions travel in an httpOnly cookie. */
 export function registerAccountRoutes(
@@ -75,6 +77,33 @@ export function registerAccountRoutes(
   app.delete<KeyParams>('/account/keys/:id', async (request, reply) => {
     const { userId } = await requireSession(accounts, request);
     await accounts.revokeKey(userId, request.params.id);
+    return reply.code(204).send();
+  });
+
+  // Playground conversations, kept per account. Session-only: API keys cannot reach them.
+  app.get('/account/chats', async (request) => {
+    const { userId } = await requireSession(accounts, request);
+    return accounts.listChats(userId);
+  });
+
+  app.get<ChatParams>('/account/chats/:id', async (request) => {
+    const { userId } = await requireSession(accounts, request);
+    return accounts.chat(userId, request.params.id);
+  });
+
+  app.put<ChatParams>(
+    '/account/chats/:id',
+    // Long conversations outgrow the default limit sized for API requests.
+    { bodyLimit: CHAT_LIMITS.bodyBytes },
+    async (request) => {
+      const { userId } = await requireSession(accounts, request);
+      return accounts.saveChat(userId, request.params.id, bodyObject(request));
+    },
+  );
+
+  app.delete<ChatParams>('/account/chats/:id', async (request, reply) => {
+    const { userId } = await requireSession(accounts, request);
+    await accounts.deleteChat(userId, request.params.id);
     return reply.code(204).send();
   });
 

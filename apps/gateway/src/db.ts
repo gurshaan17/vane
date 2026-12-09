@@ -6,6 +6,7 @@ export const COLLECTIONS = {
   sessions: 'sessions',
   apiKeys: 'apiKeys',
   ledger: 'ledger',
+  chats: 'chats',
 } as const;
 
 /**
@@ -40,6 +41,15 @@ export const INDEXES: Record<
       unique: true,
       partialFilterExpression: { holdId: { $type: 'string' } },
     },
+  ],
+  chats: [
+    // The web app names conversations; names are unique per user only.
+    {
+      key: { userId: 1, chatId: 1 },
+      name: 'userId_chatId_unique',
+      unique: true,
+    },
+    { key: { userId: 1, updatedAt: -1 }, name: 'userId_updatedAt' },
   ],
 };
 

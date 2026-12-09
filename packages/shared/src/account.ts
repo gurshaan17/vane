@@ -47,3 +47,36 @@ export interface ListedModel {
   owned_by: string;
   pricing?: { input_per_1m_usd: number; output_per_1m_usd: number };
 }
+
+/** What a playground reply cost and how it ended, as the web app records it. */
+export interface ChatReplyMeta {
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  /** Micro-dollars; 0 for a cached reply. */
+  costMicros?: number;
+  cached?: boolean;
+  stopped?: boolean;
+  error?: string;
+}
+
+export interface SavedChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  /** Assistant replies only. */
+  meta?: ChatReplyMeta;
+}
+
+/** A saved playground conversation, without its messages (GET /account/chats). */
+export interface ChatSummary {
+  id: string;
+  title: string;
+  model: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** One conversation with its messages (GET /account/chats/:id). */
+export interface Chat extends ChatSummary {
+  messages: SavedChatMessage[];
+}

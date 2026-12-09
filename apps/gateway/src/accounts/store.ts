@@ -1,3 +1,5 @@
+import type { SavedChatMessage } from '@gateway/shared';
+
 /**
  * Persistence for accounts. MongoAccountStore is the real implementation;
  * MemoryAccountStore backs tests and must behave the same way.
@@ -64,6 +66,30 @@ export interface ApiKeyRecord {
   createdAt: Date;
   lastUsedAt?: Date;
 }
+
+/** A saved playground conversation; `id` is chosen by the web app. */
+export interface ChatRecord {
+  id: string;
+  userId: string;
+  title: string;
+  model: string;
+  messages: SavedChatMessage[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type ChatSummaryRecord = Omit<ChatRecord, 'messages' | 'userId'>;
+
+/** A conversation's list entry: everything but its owner and messages. */
+export const chatSummary = (
+  chat: Omit<ChatRecord, 'messages' | 'userId'>,
+): ChatSummaryRecord => ({
+  id: chat.id,
+  title: chat.title,
+  model: chat.model,
+  createdAt: chat.createdAt,
+  updatedAt: chat.updatedAt,
+});
 
 export class KeyLimitError extends Error {
   constructor() {
@@ -168,6 +194,21 @@ export interface AccountStore {
     delta: number,
     entry: { at: Date; note?: string },
   ): Promise<number | undefined>;
+
+  /**
+   * Create or replace one of the user's conversations. Keeps its first
+   * createdAt, then deletes the least recently updated ones past `maxChats`.
+   */
+  saveChat(
+    chat: Omit<ChatRecord, 'createdAt'>,
+    maxChats: number,
+  ): Promise<ChatRecord>;
+  /** Most recently updated first, without messages. */
+  listChats(userId: string, limit: number): Promise<ChatSummaryRecord[]>;
+  /** Undefined when the user has no such conversation. */
+  findChat(userId: string, id: string): Promise<ChatRecord | undefined>;
+  /** False when the user has no such conversation. */
+  deleteChat(userId: string, id: string): Promise<boolean>;
 
   /** Newest first; `before` is the id of the last entry already seen. */
   listLedger(

@@ -3,6 +3,8 @@ import {
   KeyLimitError,
   type AccountStore,
   type ApiKeyRecord,
+  chatSummary,
+  type ChatRecord,
   type Hold,
   type LedgerEntry,
   type NewLedgerEntry,
@@ -25,6 +27,8 @@ export class MemoryAccountStore implements AccountStore {
   readonly apiKeys = new Map<string, ApiKeyRecord & { revokedAt?: Date }>();
   readonly ledger: LedgerEntry[] = [];
   readonly holds = new Map<string, Hold[]>();
+  /** Keyed by `${userId}/${chatId}`; insertion order breaks updatedAt ties. */
+  readonly chats = new Map<string, ChatRecord & { order: number }>();
   private sequence = 0;
 
   /** Increasing ids, so they sort like MongoDB ObjectIds created in order. */
@@ -252,5 +256,51 @@ export class MemoryAccountStore implements AccountStore {
       balanceAfter: user.balance,
     });
     return user.balance;
+  }
+
+  async saveChat(chat: Omit<ChatRecord, 'createdAt'>, maxChats: number) {
+    const key = `${chat.userId}/${chat.id}`;
+    const existing = this.chats.get(key);
+    const stored = {
+      ...structuredClone(chat),
+      createdAt: existing?.createdAt ?? chat.updatedAt,
+      order: ++this.sequence,
+    };
+    this.chats.set(key, stored);
+    const owned = this.ownedChats(chat.userId);
+    for (const extra of owned.slice(maxChats))
+      this.chats.delete(`${chat.userId}/${extra.id}`);
+    return this.plainChat(stored);
+  }
+
+  async listChats(userId: string, limit: number) {
+    return this.ownedChats(userId).slice(0, limit).map(chatSummary);
+  }
+
+  async findChat(userId: string, id: string) {
+    const chat = this.chats.get(`${userId}/${id}`);
+    return chat ? this.plainChat(chat) : undefined;
+  }
+
+  async deleteChat(userId: string, id: string) {
+    return this.chats.delete(`${userId}/${id}`);
+  }
+
+  /** Most recently updated first, like the MongoDB sort. */
+  private ownedChats(userId: string) {
+    return [...this.chats.values()]
+      .filter((chat) => chat.userId === userId)
+      .sort(
+        (a, b) =>
+          b.updatedAt.getTime() - a.updatedAt.getTime() || b.order - a.order,
+      );
+  }
+
+  private plainChat(chat: ChatRecord): ChatRecord {
+    return structuredClone({
+      ...chatSummary(chat),
+      userId: chat.userId,
+      messages: chat.messages,
+    });
   }
 }

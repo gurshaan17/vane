@@ -5,6 +5,8 @@ import {
   KeyLimitError,
   type AccountStore,
   type ApiKeyRecord,
+  chatSummary,
+  type ChatRecord,
   type Hold,
   type LedgerEntry,
   type NewLedgerEntry,
@@ -44,6 +46,28 @@ interface ApiKeyDocument {
   lastUsedAt?: Date;
   revokedAt?: Date;
 }
+
+interface ChatDocument {
+  _id: ObjectId;
+  userId: ObjectId;
+  /** The web app's id for the conversation, unique per user. */
+  chatId: string;
+  title: string;
+  model: string;
+  messages: ChatRecord['messages'];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const toChat = (document: ChatDocument): ChatRecord => ({
+  id: document.chatId,
+  userId: document.userId.toHexString(),
+  title: document.title,
+  model: document.model,
+  messages: document.messages,
+  createdAt: document.createdAt,
+  updatedAt: document.updatedAt,
+});
 
 const DUPLICATE_KEY = 11000;
 
@@ -85,6 +109,7 @@ export class MongoAccountStore implements AccountStore {
   private readonly sessions;
   private readonly apiKeys;
   private readonly ledger;
+  private readonly chats;
 
   constructor(
     db: Db,
@@ -94,6 +119,7 @@ export class MongoAccountStore implements AccountStore {
     this.sessions = db.collection<SessionDocument>(COLLECTIONS.sessions);
     this.apiKeys = db.collection<ApiKeyDocument>(COLLECTIONS.apiKeys);
     this.ledger = db.collection<LedgerDocument>(COLLECTIONS.ledger);
+    this.chats = db.collection<ChatDocument>(COLLECTIONS.chats);
   }
 
   async createUser(user: {
@@ -370,6 +396,73 @@ export class MongoAccountStore implements AccountStore {
       balanceAfter: document.balance,
     });
     return document.balance;
+  }
+
+  async saveChat(chat: Omit<ChatRecord, 'createdAt'>, maxChats: number) {
+    const userId = objectId(chat.userId);
+    if (!userId) throw new Error('Invalid user id');
+    const upsert = () =>
+      this.chats.findOneAndUpdate(
+        { userId, chatId: chat.id },
+        {
+          $set: {
+            title: chat.title,
+            model: chat.model,
+            messages: chat.messages,
+            updatedAt: chat.updatedAt,
+          },
+          $setOnInsert: { createdAt: chat.updatedAt },
+        },
+        { upsert: true, returnDocument: 'after' },
+      );
+    let document;
+    try {
+      document = await upsert();
+    } catch (error) {
+      // Two first saves of one conversation raced; the loser updates the winner's.
+      if (!(error instanceof MongoServerError && error.code === DUPLICATE_KEY))
+        throw error;
+      document = await upsert();
+    }
+    const overflow = await this.chats
+      .find({ userId }, { projection: { _id: 1 } })
+      .sort({ updatedAt: -1, _id: -1 })
+      .skip(maxChats)
+      .toArray();
+    if (overflow.length)
+      await this.chats.deleteMany({
+        _id: { $in: overflow.map(({ _id }) => _id) },
+      });
+    return toChat(document!);
+  }
+
+  async listChats(userId: string, limit: number) {
+    const owner = objectId(userId);
+    if (!owner) return [];
+    const documents = await this.chats
+      .find({ userId: owner }, { projection: { messages: 0 } })
+      .sort({ updatedAt: -1, _id: -1 })
+      .limit(limit)
+      .toArray();
+    return documents.map((document) =>
+      chatSummary({ ...document, id: document.chatId }),
+    );
+  }
+
+  async findChat(userId: string, id: string) {
+    const owner = objectId(userId);
+    if (!owner) return undefined;
+    const document = await this.chats.findOne({ userId: owner, chatId: id });
+    return document ? toChat(document) : undefined;
+  }
+
+  async deleteChat(userId: string, id: string) {
+    const owner = objectId(userId);
+    if (!owner) return false;
+    return (
+      (await this.chats.deleteOne({ userId: owner, chatId: id }))
+        .deletedCount === 1
+    );
   }
 
   protected async record(userId: ObjectId, entry: NewLedgerEntry) {

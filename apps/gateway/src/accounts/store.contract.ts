@@ -297,4 +297,149 @@ export function accountStoreContract(
       }),
     ).toBeUndefined();
   });
+
+  it('saves, lists, replaces and deletes conversations per user', async () => {
+    const ada = await store.createUser({
+      email: 'chat-ada@example.com',
+      passwordHash: 'h',
+      createdAt: new Date(),
+      grant: 0,
+    });
+    const bob = await store.createUser({
+      email: 'chat-bob@example.com',
+      passwordHash: 'h',
+      createdAt: new Date(),
+      grant: 0,
+    });
+    const messages = [
+      { role: 'user' as const, content: 'hi' },
+      {
+        role: 'assistant' as const,
+        content: 'hello',
+        meta: { model: 'm', inputTokens: 3, outputTokens: 2, costMicros: 7 },
+      },
+    ];
+    const first = await store.saveChat(
+      {
+        id: 'chat-1',
+        userId: ada.id,
+        title: 'First',
+        model: 'm',
+        messages,
+        updatedAt: new Date(1000),
+      },
+      10,
+    );
+    expect(first).toEqual({
+      id: 'chat-1',
+      userId: ada.id,
+      title: 'First',
+      model: 'm',
+      messages,
+      createdAt: new Date(1000),
+      updatedAt: new Date(1000),
+    });
+    await store.saveChat(
+      {
+        id: 'chat-2',
+        userId: ada.id,
+        title: 'Second',
+        model: 'm',
+        messages: [],
+        updatedAt: new Date(2000),
+      },
+      10,
+    );
+    // The same id under another user is a different conversation.
+    await store.saveChat(
+      {
+        id: 'chat-1',
+        userId: bob.id,
+        title: 'Bob',
+        model: 'm',
+        messages: [],
+        updatedAt: new Date(1500),
+      },
+      10,
+    );
+    expect((await store.listChats(ada.id, 10)).map((chat) => chat.id)).toEqual([
+      'chat-2',
+      'chat-1',
+    ]);
+    expect(await store.listChats(ada.id, 10)).toEqual([
+      {
+        id: 'chat-2',
+        title: 'Second',
+        model: 'm',
+        createdAt: new Date(2000),
+        updatedAt: new Date(2000),
+      },
+      {
+        id: 'chat-1',
+        title: 'First',
+        model: 'm',
+        createdAt: new Date(1000),
+        updatedAt: new Date(1000),
+      },
+    ]);
+    expect((await store.findChat(bob.id, 'chat-1'))?.title).toBe('Bob');
+
+    // Replacing keeps createdAt and moves the conversation to the top.
+    const replaced = await store.saveChat(
+      {
+        id: 'chat-1',
+        userId: ada.id,
+        title: 'First, renamed',
+        model: 'other',
+        messages: [...messages, { role: 'user', content: 'more' }],
+        updatedAt: new Date(3000),
+      },
+      10,
+    );
+    expect(replaced.createdAt).toEqual(new Date(1000));
+    expect(replaced.messages).toHaveLength(3);
+    expect((await store.listChats(ada.id, 10)).map((chat) => chat.id)).toEqual([
+      'chat-1',
+      'chat-2',
+    ]);
+    expect(await store.findChat(ada.id, 'chat-1')).toEqual(replaced);
+
+    expect(await store.deleteChat(ada.id, 'chat-1')).toBe(true);
+    expect(await store.deleteChat(ada.id, 'chat-1')).toBe(false);
+    expect(await store.findChat(ada.id, 'chat-1')).toBeUndefined();
+    // Bob's conversation of the same name is untouched.
+    expect(await store.findChat(bob.id, 'chat-1')).toBeDefined();
+    expect(await store.listChats('not-an-id', 10)).toEqual([]);
+    expect(await store.findChat('not-an-id', 'chat-1')).toBeUndefined();
+    expect(await store.deleteChat('not-an-id', 'chat-1')).toBe(false);
+  });
+
+  it('drops the least recently updated conversations past the cap', async () => {
+    const user = await store.createUser({
+      email: 'chat-cap@example.com',
+      passwordHash: 'h',
+      createdAt: new Date(),
+      grant: 0,
+    });
+    for (let i = 1; i <= 5; i++)
+      await store.saveChat(
+        {
+          id: `c${i}`,
+          userId: user.id,
+          title: `Chat ${i}`,
+          model: 'm',
+          messages: [],
+          updatedAt: new Date(i * 1000),
+        },
+        3,
+      );
+    expect((await store.listChats(user.id, 10)).map((chat) => chat.id)).toEqual(
+      ['c5', 'c4', 'c3'],
+    );
+    expect(await store.findChat(user.id, 'c1')).toBeUndefined();
+    expect((await store.listChats(user.id, 2)).map((c) => c.id)).toEqual([
+      'c5',
+      'c4',
+    ]);
+  });
 }
