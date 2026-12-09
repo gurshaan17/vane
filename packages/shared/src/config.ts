@@ -48,11 +48,12 @@ export const modelSpecSchema = z
       .optional(),
   })
   .strict();
+const HOSTED_BACKENDS = new Set(['gemini', 'deepseek']);
 export const workerConfigSchema = z
   .object({
     id,
     baseUrl: httpUrl,
-    backend: z.enum(['vllm', 'ollama', 'mock', 'gemini']),
+    backend: z.enum(['vllm', 'ollama', 'mock', 'gemini', 'deepseek']),
     models: z
       .record(id, id)
       .refine(
@@ -387,16 +388,23 @@ export const gatewayConfigSchema = z
       });
     }
     config.workers.forEach((worker, i) => {
-      if (worker.backend !== 'gemini') return;
+      // Hosted providers: a key on every request, so it must exist and stay encrypted.
+      if (!HOSTED_BACKENDS.has(worker.backend)) return;
       if (!worker.apiKeyEnv)
-        issue(['workers', i, 'apiKeyEnv'], 'Required for the gemini backend');
+        issue(
+          ['workers', i, 'apiKeyEnv'],
+          `Required for the ${worker.backend} backend`,
+        );
       // The API key travels on every request: plain HTTP only to loopback (tests, local proxies).
       const url = new URL(worker.baseUrl);
       if (
         url.protocol !== 'https:' &&
         !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
       )
-        issue(['workers', i, 'baseUrl'], 'The gemini backend requires HTTPS');
+        issue(
+          ['workers', i, 'baseUrl'],
+          `The ${worker.backend} backend requires HTTPS`,
+        );
     });
     config.workers.forEach((worker, i) =>
       Object.keys(worker.models).forEach((model) => {

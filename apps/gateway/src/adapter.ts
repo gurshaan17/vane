@@ -72,6 +72,12 @@ const profiles = {
     listedModelPrefix: 'models/',
     requestStreamUsage: true,
   },
+  // DeepSeek's OpenAI-format API: baseUrl is https://api.deepseek.com.
+  deepseek: {
+    chatPath: '/chat/completions',
+    modelsPath: '/models',
+    requestStreamUsage: true,
+  },
 } satisfies Record<string, BackendProfile>;
 
 export function createWorkerAdapter(
@@ -84,6 +90,8 @@ export function createWorkerAdapter(
   if (worker.backend === 'mock') return new MockWorkerAdapter(worker, timeouts);
   if (worker.backend === 'gemini')
     return new OpenAICompatibleAdapter(worker, timeouts, profiles.gemini);
+  if (worker.backend === 'deepseek')
+    return new OpenAICompatibleAdapter(worker, timeouts, profiles.deepseek);
   throw new Error(`The ${worker.backend} backend is not implemented`);
 }
 
