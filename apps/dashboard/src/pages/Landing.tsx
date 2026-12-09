@@ -55,11 +55,11 @@ const PROVIDER_NOTES: Record<ProviderId, string> = {
 const providerLogo = (id: ProviderId) => `/providers/${id}.svg`;
 
 /**
- * The routing example: an `auto` request that Vane routed to deepseek-flash,
- * 12 tokens in and 20 out, at that model's account price ($0.33 in / $1.32
- * out per million tokens).
+ * The routing example: an `auto` request that Vane routed to its default,
+ * gemini-3.1-flash-lite, 12 tokens in and 20 out, at that model's account
+ * price ($0.275 in / $1.65 out per million tokens).
  */
-const EXAMPLE_PRICE = { input_per_1m_usd: 0.33, output_per_1m_usd: 1.32 };
+const EXAMPLE_PRICE = { input_per_1m_usd: 0.275, output_per_1m_usd: 1.65 };
 const EXAMPLE = { input: 12, output: 20 };
 const exampleCost = costMicros(EXAMPLE_PRICE, EXAMPLE.input, EXAMPLE.output);
 
@@ -78,7 +78,7 @@ const LEDGER = (() => {
     },
     {
       what: 'Request',
-      model: 'deepseek-flash',
+      model: 'gemini-3.1-flash-lite',
       tokens: '12 / 20',
       delta: -exampleCost,
     },
@@ -557,8 +557,8 @@ function TagIcon() {
 }
 
 const ROUTES = [
-  { model: 'deepseek-flash', status: 'routed here', chosen: true },
-  { model: 'gemini-3.1-flash-lite', status: 'healthy' },
+  { model: 'gemini-3.1-flash-lite', status: 'routed here', chosen: true },
+  { model: 'deepseek-flash', status: 'healthy' },
   { model: 'deepseek-v4-pro', status: 'healthy' },
   { model: 'gemini-4-neon', status: 'healthy' },
 ];
