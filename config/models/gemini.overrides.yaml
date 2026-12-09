@@ -15,11 +15,7 @@ exclude: []
 # price is not offered to accounts: Google lists none for gemini-3.5-flash and
 # gemini-3.7-flash, and Gemma 4 is free-tier only.
 models:
-  # auto's default: the top quality score makes it outrank every other model
-  # (DeepSeek and Gemini alike sit at the placeholder 0.5), while the rest
-  # stay in the ranking as fallbacks if it fails or is rate-limited.
   gemini-3.1-flash-lite:
-    quality: { chat: 1 }
     pricing: { inputPer1M: 0.25, outputPer1M: 1.5 }
   gemini-3.5-flash-lite:
     pricing: { inputPer1M: 0.3, outputPer1M: 2.5 }

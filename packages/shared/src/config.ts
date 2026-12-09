@@ -237,6 +237,11 @@ export const gatewayConfigSchema = z
       .object({
         defaultPriority: prioritySchema.default('balanced'),
         minQuality: fraction.default(0.5),
+        /**
+         * auto's first choice whenever it is permitted, compatible and has a
+         * healthy worker; the rest of the ranking stays behind it as fallbacks.
+         */
+        preferredModel: id.optional(),
         weights: z
           .object({
             low_latency: weights.default({
@@ -406,6 +411,11 @@ export const gatewayConfigSchema = z
           `The ${worker.backend} backend requires HTTPS`,
         );
     });
+    if (
+      config.selector.preferredModel !== undefined &&
+      !canonical.has(config.selector.preferredModel)
+    )
+      issue(['selector', 'preferredModel'], 'Unknown canonical model ID');
     config.workers.forEach((worker, i) =>
       Object.keys(worker.models).forEach((model) => {
         if (!canonical.has(model))

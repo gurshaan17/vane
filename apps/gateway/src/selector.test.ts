@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   validateConfig,
   type ModelSpec,
@@ -187,4 +187,72 @@ it('caps latency estimates by task and uses live TTFT and throughput when availa
         id === 'quick-start' ? { ttftMs: 1000, tokensPerSec: 10 } : undefined,
     }))[0].model,
   ).toBe('slow-start');
+});
+
+describe('preferred model', () => {
+  const models = [
+    model('cheap', { quality: { code: 0.5 }, costPer1kTokens: 1 }),
+    model('default', { quality: { code: 0.5 }, costPer1kTokens: 9 }),
+    model('vision', {
+      capabilities: ['chat', 'vision'],
+      quality: { code: 0.9 },
+      costPer1kTokens: 1,
+    }),
+  ];
+  const preferring = (preferredModel?: string) => {
+    const config = validateConfig({
+      models,
+      selector: { preferredModel },
+      workers: [
+        {
+          id: 'worker',
+          baseUrl: 'http://127.0.0.1',
+          backend: 'mock',
+          models: { cheap: 'cheap' },
+          maxConcurrency: 1,
+        },
+      ],
+    });
+    return new ModelSelector(new ModelRegistry(config.models), config.selector);
+  };
+  const order = (select: ModelSelector, task = analysis) =>
+    select
+      .rank('anonymous', 'balanced', task, 10, available)
+      .modelRanking.map((entry) => entry.model);
+
+  it('leads the ranking and keeps the rest as fallbacks', () => {
+    expect(order(preferring())[0]).not.toBe('default');
+    expect(order(preferring('default'))).toEqual([
+      'default',
+      ...order(preferring()).filter((id) => id !== 'default'),
+    ]);
+  });
+
+  it('steps aside when it cannot serve the request', () => {
+    const select = preferring('default');
+    const ranking = select.rank(
+      'anonymous',
+      'balanced',
+      { ...analysis, requiredCapabilities: ['chat', 'vision'] },
+      10,
+      available,
+    );
+    expect(ranking.modelRanking.map((entry) => entry.model)).toEqual([
+      'vision',
+    ]);
+    const unavailable = select.rank(
+      'anonymous',
+      'balanced',
+      analysis,
+      10,
+      (id) => (id === 'default' ? undefined : {}),
+    );
+    expect(unavailable.modelRanking[0].model).not.toBe('default');
+  });
+
+  it('must name a configured model', () => {
+    expect(() => preferring('missing')).toThrow(
+      /selector\.preferredModel: Unknown canonical model ID/,
+    );
+  });
 });

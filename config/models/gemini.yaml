@@ -13,7 +13,7 @@ models:
     contextWindow: 1048576
     qualitySource: placeholder
     quality:
-      chat: 1
+      chat: 0.5
     baseline:
       ttftMs: 1000
       tokensPerSec: 100

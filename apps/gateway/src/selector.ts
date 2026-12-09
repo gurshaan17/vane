@@ -117,6 +117,11 @@ export class ModelSelector {
           ? -1
           : Number(a.entry.model > b.entry.model)),
     );
+    // The operator's default leads whenever it survived the filters above.
+    const preferred = scored.findIndex(
+      ({ entry }) => entry.model === this.config.preferredModel,
+    );
+    if (preferred > 0) scored.unshift(...scored.splice(preferred, 1));
     return {
       modelRanking: scored.map(({ entry }) => entry),
       modelWeights: weights,
