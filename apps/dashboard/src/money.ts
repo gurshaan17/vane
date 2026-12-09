@@ -22,7 +22,8 @@ export function usd(micros: number | null | undefined) {
 /** A price per million tokens, e.g. "$0.33". */
 export function perMillion(dollars: number) {
   if (dollars > 0 && dollars < 0.01) return `$${dollars.toPrecision(2)}`;
-  return `$${Number(dollars.toFixed(dollars < 1 ? 3 : 2))}`;
+  // Exact: catalog prices carry at most three decimals ($4.125, $1.452).
+  return `$${Number(dollars.toFixed(3))}`;
 }
 
 /** Cost in micro-dollars of a request at per-million prices, rounded up. */

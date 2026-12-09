@@ -311,7 +311,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="${base}", api_key=os.environ["VANE_API_KEY"])
 reply = client.chat.completions.create(
-    model="gemini/gemini-3.5-flash-lite",
+    model="deepseek/deepseek-flash",
     messages=[{"role": "user", "content": "Hello!"}],
 )
 print(reply.choices[0].message.content)`;
@@ -322,8 +322,10 @@ print(reply.choices[0].message.content)`;
       <h2 id="quick-heading">Quick start</h2>
       <p className="muted">
         Vane speaks the OpenAI API. Point any OpenAI client at{' '}
-        <code>{base}</code> and use your key. List models and their prices at{' '}
-        <code>/v1/models</code>, or pick <code>auto</code> to let Vane choose.
+        <code>{base}</code> and use your key. Name a model such as{' '}
+        <code>gemini/gemini-3.5-flash-lite</code> or{' '}
+        <code>deepseek/deepseek-flash</code> (all of them, with prices, are at{' '}
+        <code>/v1/models</code>), or pick <code>auto</code> to let Vane choose.
       </p>
       <div className="tabs" role="tablist" aria-label="Example language">
         {(['curl', 'python'] as const).map((name) => (

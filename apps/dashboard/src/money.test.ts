@@ -18,7 +18,8 @@ describe('money formatting', () => {
   });
   it('shows per-million prices without trailing noise', () => {
     expect(perMillion(0.33)).toBe('$0.33');
-    expect(perMillion(4.125)).toBe('$4.13');
+    expect(perMillion(4.125)).toBe('$4.125');
+    expect(perMillion(1.452)).toBe('$1.452');
     expect(perMillion(22)).toBe('$22');
     expect(perMillion(16.5)).toBe('$16.5');
     expect(perMillion(0)).toBe('$0');

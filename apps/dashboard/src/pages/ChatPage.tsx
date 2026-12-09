@@ -29,6 +29,27 @@ import { costMicros, perMillion, usd } from '../money.js';
 const MODEL_KEY = 'vane-chat-model';
 const PREFERRED = 'gemini/gemini-3.5-flash-lite';
 
+/** Display names for the provider prefix of a model ID. */
+const PROVIDER_NAMES: Record<string, string> = {
+  gemini: 'Google Gemini',
+  deepseek: 'DeepSeek',
+};
+const providerOf = (id: string) => id.split('/')[0];
+
+/** Models grouped by provider, in the order the gateway lists them. */
+function byProvider(models: ListedModel[]) {
+  const groups = new Map<string, ListedModel[]>();
+  for (const model of models) {
+    const provider = providerOf(model.id);
+    groups.set(provider, [...(groups.get(provider) ?? []), model]);
+  }
+  return [...groups].map(([provider, list]) => ({
+    provider,
+    label: PROVIDER_NAMES[provider] ?? provider,
+    models: list,
+  }));
+}
+
 const newId = () => crypto.randomUUID();
 /** Only called from event handlers, never while rendering. */
 const timestamp = () => Date.now();
@@ -272,17 +293,29 @@ export function ChatPage() {
               onChange={(event) => chooseModel(event.target.value)}
             >
               {!models && <option value="">Loading models…</option>}
-              {models?.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.id === 'auto'
-                    ? 'auto: Vane picks a model'
-                    : `${m.id.replace(/^[^/]+\//, '')}${
-                        m.pricing
-                          ? ` · ${perMillion(m.pricing.input_per_1m_usd)} in / ${perMillion(m.pricing.output_per_1m_usd)} out per 1M`
-                          : ''
-                      }`}
-                </option>
-              ))}
+              {models
+                ?.filter((m) => m.id === 'auto')
+                .map((m) => (
+                  <option key={m.id} value={m.id}>
+                    auto: Vane picks a model
+                  </option>
+                ))}
+              {models &&
+                byProvider(models.filter((m) => m.id !== 'auto')).map(
+                  (group) => (
+                    <optgroup key={group.provider} label={group.label}>
+                      {group.models.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {`${m.id.replace(/^[^/]+\//, '')}${
+                            m.pricing
+                              ? ` · ${perMillion(m.pricing.input_per_1m_usd)} in / ${perMillion(m.pricing.output_per_1m_usd)} out per 1M`
+                              : ''
+                          }`}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ),
+                )}
             </select>
           </label>
           {total !== undefined && total > 0 && (
