@@ -212,6 +212,12 @@ export class AccountService {
   }
 
   async signup(input: { email: unknown; password: unknown }, ip: string) {
+    if (!this.config.signupOpen)
+      throw new GatewayError(
+        403,
+        'signup_invite_only',
+        'Sign-up is invite only for now',
+      );
     const email = normalizeEmail(input.email);
     const password = checkPassword(input.password, true);
     const wait = this.attempts.hit(

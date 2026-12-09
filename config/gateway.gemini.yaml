@@ -18,6 +18,8 @@ database:
   nameEnv: MONGODB_DB
 # Callers need an account API key, a session cookie or a key below; nothing is open.
 accounts:
+  # Sign-up is paused: new accounts are invite only. Existing accounts keep working.
+  signupOpen: false
   signupGrantUsd: 1
   session:
     # Local development runs over plain HTTP. Remove this line behind HTTPS.

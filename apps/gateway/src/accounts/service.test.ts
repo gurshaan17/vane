@@ -56,6 +56,32 @@ describe('account sessions', () => {
   });
 });
 
+describe('paused sign-up', () => {
+  it('refuses new accounts and keeps existing ones working', async () => {
+    const clock = { now: 1_000_000 };
+    const store = new MemoryAccountStore(() => clock.now);
+    const config = accountsConfig().accounts!;
+    const credentials = { email: 'a@example.com', password: 'long-enough-1' };
+    await new AccountService(store, config, () => clock.now).signup(
+      credentials,
+      '1.1.1.1',
+    );
+    const paused = new AccountService(
+      store,
+      { ...config, signupOpen: false },
+      () => clock.now,
+    );
+    await expect(
+      paused.signup({ ...credentials, email: 'b@example.com' }, '1.1.1.1'),
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      code: 'signup_invite_only',
+    });
+    expect(store.users.size).toBe(1);
+    await expect(paused.login(credentials, '1.1.1.1')).resolves.toBeDefined();
+  });
+});
+
 describe('API key generation', () => {
   it('produces distinct keys of the documented shape', () => {
     const keys = new Set(Array.from({ length: 200 }, generateApiKey));

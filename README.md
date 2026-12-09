@@ -96,7 +96,7 @@ Accounts pay OpenAI's Standard list price plus the markup, with cached input at 
 
 ## Accounts and credits
 
-With `database` and `accounts` sections (as in `config/gateway.gemini.yaml`), people sign up with an email and password, get $1 of credit, create API keys and pay per token. Nothing is open: every API call needs an account key, a session cookie or a configured key. See [docs/ACCOUNTS_PLAN.md](docs/ACCOUNTS_PLAN.md) for the design.
+With `database` and `accounts` sections (as in `config/gateway.gemini.yaml`), people sign up with an email and password (while `accounts.signupOpen` is on; both shipped configs turn it off, so sign-up answers 403 `signup_invite_only`), get $1 of credit, create API keys and pay per token. Nothing is open: every API call needs an account key, a session cookie or a configured key. See [docs/ACCOUNTS_PLAN.md](docs/ACCOUNTS_PLAN.md) for the design.
 
 ```sh
 # Sign up (the session cookie goes to the jar), then create a key; the full key is shown once.
