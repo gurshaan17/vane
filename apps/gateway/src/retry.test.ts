@@ -118,7 +118,18 @@ async function fixture(
   closers.push(() => app.close());
   return { app, calls, results };
 }
-it.each([429, 502, 503, 504, 'disconnect', 'json-silent'] as const)(
+// 401/402/403 reject the gateway's own worker credentials, not the caller.
+it.each([
+  429,
+  502,
+  503,
+  504,
+  401,
+  402,
+  403,
+  'disconnect',
+  'json-silent',
+] as const)(
   'retries eligible JSON failure %s on a different worker',
   async (mode) => {
     const { app, calls, results } = await fixture(mode);
@@ -137,17 +148,14 @@ it.each([429, 502, 503, 504, 'disconnect', 'json-silent'] as const)(
     );
   },
 );
-it.each([400, 401, 403, 404, 422, 500])(
-  'does not retry HTTP %s',
-  async (status) => {
-    const { app, calls } = await fixture(status);
-    expect((await app.inject(request)).statusCode).toBe(502);
-    expect(calls).toEqual([1, 0]);
-    expect(app.workerRegistry.entries.get('w0')!.state.recentErrorRate).toBe(
-      status >= 500 ? 1 : 0,
-    );
-  },
-);
+it.each([400, 404, 422, 500])('does not retry HTTP %s', async (status) => {
+  const { app, calls } = await fixture(status);
+  expect((await app.inject(request)).statusCode).toBe(502);
+  expect(calls).toEqual([1, 0]);
+  expect(app.workerRegistry.entries.get('w0')!.state.recentErrorRate).toBe(
+    status >= 500 ? 1 : 0,
+  );
+});
 it('retries silent SSE before any client bytes and preserves the first chunk', async () => {
   const { app, calls } = await fixture('silent');
   const response = await app.inject({

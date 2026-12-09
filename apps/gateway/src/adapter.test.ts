@@ -314,8 +314,9 @@ describe('one-worker JSON adapter and SDK compatibility', () => {
 describe('normalized upstream errors', () => {
   it.each([
     [400, false],
-    [401, false],
-    [403, false],
+    [401, true],
+    [402, true],
+    [403, true],
     [404, false],
     [422, false],
     [429, true],
