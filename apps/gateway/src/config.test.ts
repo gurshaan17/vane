@@ -72,9 +72,11 @@ describe('configuration', () => {
     expect(config.models.length).toBeGreaterThan(2);
     for (const model of config.models) {
       expect(model.id).toMatch(
-        /^(gemini\/(gemini|gemma)|deepseek\/deepseek|openai\/gpt)-/,
+        /^(gemini\/(gemini|gemma)-|deepseek\/deepseek-|openai\/(gpt-|o\d))/,
       );
-      expect(model.id).not.toMatch(/preview|experimental|latest/);
+      // Previews only by name, through gemini.overrides.yaml include.
+      if (model.id !== 'gemini/gemini-3.1-pro-preview')
+        expect(model.id).not.toMatch(/preview|experimental|latest/);
       expect(model.id).not.toMatch(/^openai\/.*-pro$/);
       const [provider, name] = model.id.split('/');
       const worker = { gemini, deepseek, openai }[provider]!;

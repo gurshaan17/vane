@@ -1,9 +1,15 @@
 # Hand-maintained settings merged into the generated gemini.yaml by
 # `pnpm models:sync gemini`. Model keys are Google's names (no gemini/ prefix).
-# Preview, experimental, `-latest` and non-chat models are always left out.
+# Preview, experimental, `-latest` and non-chat models are left out, except
+# preview models named under include.
 
 # Google model names to leave out; `*` matches any run of characters.
 exclude: []
+
+# Preview models to serve anyway, by exact name. Google can change or retire
+# them at short notice; a retired one is dropped on the next sync.
+include:
+  - gemini-3.1-pro-preview
 #  - gemini-4-*
 
 # Per-model fields replacing the generated placeholders. quality drives `auto`
@@ -31,6 +37,11 @@ models:
     pricing: { inputPer1M: 1.5, outputPer1M: 7.5 }
   gemini-4-neon:
     pricing: { inputPer1M: 3, outputPer1M: 15 }
+  # $2 / $12 up to 200K prompt tokens, $4 / $18 above. contextWindow is capped
+  # at 200000 so the gateway refuses longer prompts instead of under-billing.
+  gemini-3.1-pro-preview:
+    contextWindow: 200000
+    pricing: { inputPer1M: 2, outputPer1M: 12 }
 #  gemini-3.5-flash:
 #    qualitySource: evaluation
 #    quality: { chat: 0.8, code: 0.75, reasoning: 0.7 }

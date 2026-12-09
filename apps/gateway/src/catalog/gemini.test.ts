@@ -58,6 +58,22 @@ function fakeApi(
 }
 
 describe('selecting candidates', () => {
+  it('keeps a preview model only when it is named in include', () => {
+    const models = [
+      native('gemini-3.1-pro-preview'),
+      native('gemini-3-flash-preview'),
+    ];
+    expect(selectCandidates(models, []).candidates).toEqual([]);
+    const { candidates } = selectCandidates(
+      models,
+      [],
+      ['gemini-3.1-pro-preview'],
+    );
+    expect(candidates.map((model) => model.name)).toEqual([
+      'models/gemini-3.1-pro-preview',
+    ]);
+  });
+
   it('keeps stable chat models and says why the rest were skipped', () => {
     const { candidates, skipped } = selectCandidates(
       [

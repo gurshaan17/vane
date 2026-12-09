@@ -1,7 +1,8 @@
 # OpenAI chat models served as openai/<name>. Hand-maintained: the key lists
 # about a hundred models (audio, image, realtime, dated snapshots), so this is
-# a chosen set: the newest model of each GPT-6 tier, GPT-5.4 mini and nano,
-# and the GPT-4.1/4o minis. The pro models ($15-$180 per 1M) are left out.
+# every current chat model the key can call through chat completions. Left
+# out: the pro and codex models (Responses API only), chat-latest (an alias
+# OpenAI repoints, so its price can drift) and dated snapshots.
 # Check what the key can call with
 #   curl https://api.openai.com/v1/models -H "Authorization: Bearer $OPENAI_API_KEY"
 #
@@ -10,12 +11,13 @@
 # https://developers.openai.com/api/docs/pricing as of 2026-12-09. Accounts pay
 # this plus billing.markup; cached input is billed at the full input price.
 #
-# GPT-6 and GPT-5.x charge double input and 1.5x output above 272K input
-# tokens. contextWindow is capped at 272000 for them, so the gateway refuses
-# longer prompts instead of billing them at the short-context price. GPT-6
-# models reason before replying; the openai backend drops sampling knobs
-# (temperature, top_p, penalties) they reject and sends max_tokens as
-# max_completion_tokens.
+# GPT-6, GPT-5.6, GPT-5.5 and GPT-5.4 charge double input and 1.5x output above
+# 272K input tokens. contextWindow is capped at 272000 for them (and for the
+# other GPT-5 models, whose input limit is 272K), so the gateway refuses longer
+# prompts instead of billing them at the short-context price. Reasoning models
+# (GPT-6, GPT-5.5 and later, GPT-5/-mini/-nano, o-series) reject sampling knobs;
+# the openai backend drops temperature, top_p and penalties for them and sends
+# max_tokens as max_completion_tokens.
 models:
   - id: openai/gpt-6.2-astra
     aliases: []
@@ -161,6 +163,294 @@ models:
     pricing:
       inputPer1M: 0.15
       outputPer1M: 0.6
+  - id: openai/gpt-6-astra
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 10
+      outputPer1M: 50
+  - id: openai/gpt-6.1-sol
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 2
+      outputPer1M: 10
+  - id: openai/gpt-6-sol
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 2
+      outputPer1M: 10
+  - id: openai/gpt-5.6-sol
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 5
+      outputPer1M: 30
+  - id: openai/gpt-5.6-terra
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 2
+      outputPer1M: 12
+  - id: openai/gpt-5.6-luna
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 0.2
+      outputPer1M: 1.2
+  - id: openai/gpt-5.5
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 5
+      outputPer1M: 30
+  - id: openai/gpt-5.4
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 2.5
+      outputPer1M: 15
+  - id: openai/gpt-5.2
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 1.75
+      outputPer1M: 14
+  - id: openai/gpt-5.1
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 1.25
+      outputPer1M: 10
+  - id: openai/gpt-5
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 1.25
+      outputPer1M: 10
+  - id: openai/gpt-5-mini
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 0.25
+      outputPer1M: 2
+  - id: openai/gpt-5-nano
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 0.05
+      outputPer1M: 0.4
+  - id: openai/gpt-4.1
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 1047576
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 2
+      outputPer1M: 8
+  - id: openai/gpt-4o
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 128000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 2.5
+      outputPer1M: 10
+  - id: openai/o3
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 200000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 2
+      outputPer1M: 8
 workers:
   - id: openai
     backend: openai
@@ -180,3 +470,19 @@ workers:
       openai/gpt-5.4-nano: gpt-5.4-nano
       openai/gpt-4.1-mini: gpt-4.1-mini
       openai/gpt-4o-mini: gpt-4o-mini
+      openai/gpt-6-astra: gpt-6-astra
+      openai/gpt-6.1-sol: gpt-6.1-sol
+      openai/gpt-6-sol: gpt-6-sol
+      openai/gpt-5.6-sol: gpt-5.6-sol
+      openai/gpt-5.6-terra: gpt-5.6-terra
+      openai/gpt-5.6-luna: gpt-5.6-luna
+      openai/gpt-5.5: gpt-5.5
+      openai/gpt-5.4: gpt-5.4
+      openai/gpt-5.2: gpt-5.2
+      openai/gpt-5.1: gpt-5.1
+      openai/gpt-5: gpt-5
+      openai/gpt-5-mini: gpt-5-mini
+      openai/gpt-5-nano: gpt-5-nano
+      openai/gpt-4.1: gpt-4.1
+      openai/gpt-4o: gpt-4o
+      openai/o3: o3

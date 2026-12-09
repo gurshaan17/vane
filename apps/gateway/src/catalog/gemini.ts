@@ -49,6 +49,8 @@ export const overridesSchema = z
   .object({
     /** Google model names to leave out; `*` matches any run of characters. */
     exclude: z.array(z.string().min(1)).default([]),
+    /** Preview models to keep anyway, by exact Google name; they can change or vanish at short notice. */
+    include: z.array(z.string().min(1)).default([]),
     /** Per-model fields, keyed by Google model name, replacing generated values. */
     models: z
       .record(z.string(), modelSpecSchema.omit({ id: true }).partial().strict())
@@ -121,7 +123,11 @@ export async function listNativeModels(
 }
 
 /** Splits the listing into chat candidates and models skipped with a reason. */
-export function selectCandidates(models: NativeModel[], exclude: string[]) {
+export function selectCandidates(
+  models: NativeModel[],
+  exclude: string[],
+  include: readonly string[] = [],
+) {
   const patterns = exclude.map((pattern) => [pattern, glob(pattern)] as const);
   const candidates: NativeModel[] = [];
   const skipped: Skip[] = [];
@@ -135,7 +141,7 @@ export function selectCandidates(models: NativeModel[], exclude: string[]) {
       ? 'does not generate content'
       : NOT_CHAT.test(name)
         ? 'not a chat model'
-        : UNSTABLE.test(label)
+        : UNSTABLE.test(label) && !include.includes(name)
           ? 'preview, experimental or moving alias'
           : excluded
             ? `excluded by ${excluded[0]}`
@@ -298,7 +304,11 @@ export async function syncGemini(options: {
 }): Promise<SyncResult> {
   const { apiKey, overrides, apiBase, fetcher } = options;
   const listed = await listNativeModels(apiKey, apiBase, fetcher);
-  const { candidates, skipped } = selectCandidates(listed, overrides.exclude);
+  const { candidates, skipped } = selectCandidates(
+    listed,
+    overrides.exclude,
+    overrides.include,
+  );
   const checks = await mapLimit(
     candidates,
     options.concurrency ?? 4,

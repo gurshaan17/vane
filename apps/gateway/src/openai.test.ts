@@ -119,12 +119,33 @@ describe('openai request dialect', () => {
       stop: ['END'],
       seed: 1,
     };
-    for (const name of ['gpt-6-luna', 'gpt-6.2-sol', 'o3']) {
+    // As OpenAI answered on 2026-12-09: these refuse temperature, top_p and penalties.
+    for (const name of [
+      'gpt-6-luna',
+      'gpt-6.2-sol',
+      'gpt-6-astra',
+      'gpt-5.6-luna',
+      'gpt-5.6-terra',
+      'gpt-5.5',
+      'gpt-5',
+      'gpt-5-mini',
+      'gpt-5-nano',
+      'o3',
+    ]) {
       const body: Record<string, unknown> = { ...sampling };
       adaptOpenAIBody(body, name);
       expect(body).toEqual({ stop: ['END'], seed: 1 });
     }
-    for (const name of ['gpt-4o-mini', 'gpt-5.4-mini', 'gpt-4.1-mini']) {
+    for (const name of [
+      'gpt-4o-mini',
+      'gpt-4o',
+      'gpt-4.1',
+      'gpt-5.4',
+      'gpt-5.4-mini',
+      'gpt-5.2',
+      'gpt-5.1',
+      'gpt-4.1-mini',
+    ]) {
       const body: Record<string, unknown> = { ...sampling };
       adaptOpenAIBody(body, name);
       expect(body).toEqual(sampling);

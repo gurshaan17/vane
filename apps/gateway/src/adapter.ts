@@ -72,7 +72,9 @@ const FIXED_SAMPLING = [
   'presence_penalty',
   'frequency_penalty',
 ] as const;
-const OPENAI_REASONING_MODEL = /^(gpt-6|o\d)/;
+/** Models that reason by default and refuse temperature, top_p and penalties. */
+const OPENAI_REASONING_MODEL =
+  /^(?:gpt-6|gpt-5\.(?:[5-9]|\d{2,})|gpt-5(?:-mini|-nano)?$|o\d)/;
 
 /** OpenAI's chat API, where newer models refuse the older field names. */
 export function adaptOpenAIBody(
