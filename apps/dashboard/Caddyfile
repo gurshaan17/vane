@@ -1,0 +1,44 @@
+# Production stand-in for the Vite proxy in vite.config.ts: serves the built
+# dashboard and forwards the API paths to the gateway, so the browser only
+# calls its own origin and the session cookie stays first-party.
+#   GATEWAY_URL        public listener, for /account and /v1
+#   GATEWAY_ADMIN_URL  admin listener, for /admin (keep it on a private network)
+#   GATEWAY_ADMIN_KEY  plain operator key, sent as the /admin bearer token
+{
+	admin off
+	auto_https off
+	servers {
+		# Only the host's edge proxy can reach this container; keep the client
+		# address it puts in X-Forwarded-For for the gateway's sign-up limits.
+		trusted_proxies static 0.0.0.0/0 ::/0
+	}
+}
+
+:{$PORT:8080} {
+	encode zstd gzip
+
+	handle /account* {
+		reverse_proxy {$GATEWAY_URL}
+	}
+
+	handle /v1* {
+		reverse_proxy {$GATEWAY_URL} {
+			# Pass streamed completions through as they arrive.
+			flush_interval -1
+		}
+	}
+
+	handle /admin* {
+		reverse_proxy {$GATEWAY_ADMIN_URL} {
+			# A server-side key wins over anything the browser sent.
+			header_up Authorization "Bearer {$GATEWAY_ADMIN_KEY}"
+		}
+	}
+
+	handle {
+		root * /srv
+		header /assets/* Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} /index.html
+		file_server
+	}
+}
