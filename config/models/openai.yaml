@@ -1,0 +1,182 @@
+# OpenAI chat models served as openai/<name>. Hand-maintained: the key lists
+# about a hundred models (audio, image, realtime, dated snapshots), so this is
+# a chosen set: the newest model of each GPT-6 tier, GPT-5.4 mini and nano,
+# and the GPT-4.1/4o minis. The pro models ($15-$180 per 1M) are left out.
+# Check what the key can call with
+#   curl https://api.openai.com/v1/models -H "Authorization: Bearer $OPENAI_API_KEY"
+#
+# pricing is OpenAI's Standard-tier list price in USD per million tokens
+# (output includes reasoning tokens), from
+# https://developers.openai.com/api/docs/pricing as of 2026-12-09. Accounts pay
+# this plus billing.markup; cached input is billed at the full input price.
+#
+# GPT-6 and GPT-5.x charge double input and 1.5x output above 272K input
+# tokens. contextWindow is capped at 272000 for them, so the gateway refuses
+# longer prompts instead of billing them at the short-context price. GPT-6
+# models reason before replying; the openai backend drops sampling knobs
+# (temperature, top_p, penalties) they reject and sends max_tokens as
+# max_completion_tokens.
+models:
+  - id: openai/gpt-6.2-astra
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 8
+      outputPer1M: 40
+  - id: openai/gpt-6.2-sol
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 2
+      outputPer1M: 10
+  - id: openai/gpt-6.1-terra
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 1
+      outputPer1M: 5
+  - id: openai/gpt-6-luna
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 0.1
+      outputPer1M: 0.5
+  - id: openai/gpt-5.4-mini
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 0.75
+      outputPer1M: 4.5
+  - id: openai/gpt-5.4-nano
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 272000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 0.2
+      outputPer1M: 1.25
+  - id: openai/gpt-4.1-mini
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 1047576
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 0.4
+      outputPer1M: 1.6
+  - id: openai/gpt-4o-mini
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 128000
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 0.15
+      outputPer1M: 0.6
+workers:
+  - id: openai
+    backend: openai
+    baseUrl: https://api.openai.com/v1
+    apiKeyEnv: OPENAI_API_KEY
+    maxConcurrency: 8
+    health:
+      probeIntervalMs: 60000
+      probeTimeoutMs: 10000
+      degradedLatencyMs: 5000
+    models:
+      openai/gpt-6.2-astra: gpt-6.2-astra
+      openai/gpt-6.2-sol: gpt-6.2-sol
+      openai/gpt-6.1-terra: gpt-6.1-terra
+      openai/gpt-6-luna: gpt-6-luna
+      openai/gpt-5.4-mini: gpt-5.4-mini
+      openai/gpt-5.4-nano: gpt-5.4-nano
+      openai/gpt-4.1-mini: gpt-4.1-mini
+      openai/gpt-4o-mini: gpt-4o-mini

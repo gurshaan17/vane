@@ -1,7 +1,8 @@
-# Gateway serving every Gemini model in config/models/gemini.yaml as gemini/<name>
-# and the DeepSeek models in config/models/deepseek.yaml as deepseek/<name>,
-# with self-service accounts: sign-up, API keys and pay-per-token credits.
-# Needs GEMINI_API_KEY, DEEPSEEK_API_KEY, MONGODB_URI and KEY_ADMIN_SHA256 (from .env).
+# Gateway serving every Gemini model in config/models/gemini.yaml as gemini/<name>,
+# the DeepSeek models in config/models/deepseek.yaml as deepseek/<name> and the
+# OpenAI models in config/models/openai.yaml as openai/<name>, with self-service
+# accounts: sign-up, API keys and pay-per-token credits. Needs GEMINI_API_KEY,
+# DEEPSEEK_API_KEY, OPENAI_API_KEY, MONGODB_URI and KEY_ADMIN_SHA256 (from .env).
 # Regenerate the Gemini catalog with `pnpm models:sync gemini`.
 server:
   port: 8080
@@ -9,6 +10,7 @@ server:
 include:
   - models/gemini.yaml
   - models/deepseek.yaml
+  - models/openai.yaml
 # MongoDB for accounts (MONGODB_DB overrides the name).
 database:
   uriEnv: MONGODB_URI

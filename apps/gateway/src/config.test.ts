@@ -43,13 +43,14 @@ describe('configuration', () => {
     expect(config.server.adminHost).toBe('0.0.0.0');
     expect(config.observability.otlpEndpoint).toBe('http://jaeger:4318');
   });
-  it('loads the hosted configuration with the Gemini and DeepSeek catalogs', async () => {
+  it('loads the hosted configuration with the Gemini, DeepSeek and OpenAI catalogs', async () => {
     const path = fileURLToPath(
       new URL('../../../config/gateway.gemini.yaml', import.meta.url),
     );
     const secrets = {
       GEMINI_API_KEY: 'test-key',
       DEEPSEEK_API_KEY: 'deepseek-key',
+      OPENAI_API_KEY: 'openai-key',
       MONGODB_URI: 'mongodb://localhost',
       KEY_ADMIN_SHA256: 'a'.repeat(64),
     };
@@ -62,16 +63,21 @@ describe('configuration', () => {
     expect(config.workers.map((worker) => worker.backend)).toEqual([
       'gemini',
       'deepseek',
+      'openai',
     ]);
-    const [gemini, deepseek] = config.workers;
+    const [gemini, deepseek, openai] = config.workers;
     expect(gemini.apiKey).toBe('test-key');
     expect(deepseek.apiKey).toBe('deepseek-key');
+    expect(openai.apiKey).toBe('openai-key');
     expect(config.models.length).toBeGreaterThan(2);
     for (const model of config.models) {
-      expect(model.id).toMatch(/^(gemini\/(gemini|gemma)|deepseek\/deepseek)-/);
+      expect(model.id).toMatch(
+        /^(gemini\/(gemini|gemma)|deepseek\/deepseek|openai\/gpt)-/,
+      );
       expect(model.id).not.toMatch(/preview|experimental|latest/);
+      expect(model.id).not.toMatch(/^openai\/.*-pro$/);
       const [provider, name] = model.id.split('/');
-      const worker = provider === 'gemini' ? gemini : deepseek;
+      const worker = { gemini, deepseek, openai }[provider]!;
       expect(worker.models[model.id]).toBe(name);
     }
     // Both DeepSeek models are offered to accounts at their peak price.
@@ -83,6 +89,17 @@ describe('configuration', () => {
       ['deepseek/deepseek-flash', { inputPer1M: 0.3, outputPer1M: 1.2 }],
       ['deepseek/deepseek-v4-pro', { inputPer1M: 1.32, outputPer1M: 3.96 }],
     ]);
+    // Every OpenAI model is priced; models with a long-context surcharge
+    // stop at 272K so the flat price is never undercharged.
+    const openaiModels = config.models.filter((model) =>
+      model.id.startsWith('openai/'),
+    );
+    expect(openaiModels.length).toBeGreaterThan(0);
+    for (const model of openaiModels) {
+      expect(model.pricing).toBeDefined();
+      if (/^openai\/gpt-(6|5)/.test(model.id))
+        expect(model.contextWindow).toBeLessThanOrEqual(272000);
+    }
     for (const name of Object.keys(secrets))
       await expect(
         loadConfig(path, { ...secrets, [name]: undefined }),
@@ -397,6 +414,7 @@ describe('hosted auto routing', () => {
       {
         GEMINI_API_KEY: 'test-key',
         DEEPSEEK_API_KEY: 'deepseek-key',
+        OPENAI_API_KEY: 'openai-key',
         MONGODB_URI: 'mongodb://localhost',
         KEY_ADMIN_SHA256: 'a'.repeat(64),
       },

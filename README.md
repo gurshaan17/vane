@@ -82,9 +82,17 @@ The `gemini` backend talks to Google's OpenAI-compatible endpoint with the key a
 
 ## DeepSeek models
 
-The same gateway also serves DeepSeek's two chat models, `deepseek/deepseek-flash` (DeepSeek-V4.1-Flash, accepts images) and `deepseek/deepseek-v4-pro` (DeepSeek-V4-Pro, text only), from the hand-maintained `config/models/deepseek.yaml`. Put `DEEPSEEK_API_KEY` in `.env`; `config/gateway.gemini.yaml` includes the catalog, so `pnpm start:gemini` serves Gemini and DeepSeek together and `auto` may choose either.
+The same gateway also serves DeepSeek's two chat models, `deepseek/deepseek-flash` (DeepSeek-V4.1-Flash, accepts images) and `deepseek/deepseek-v4-pro` (DeepSeek-V4-Pro, text only), from the hand-maintained `config/models/deepseek.yaml`. Put `DEEPSEEK_API_KEY` in `.env`; `config/gateway.gemini.yaml` includes the catalog, so `pnpm start:gemini` serves Gemini and DeepSeek together.
 
 The `deepseek` backend talks to `https://api.deepseek.com` with the key as a bearer token, requires HTTPS outside loopback, probes with one `/models` call a minute and asks for stream usage. Both models think by default and return the thinking as `reasoning_content`; thinking tokens are counted in `completion_tokens` and billed as output. Accounts pay DeepSeek's peak price plus the markup at every hour (DeepSeek charges half off-peak), and cached input at the full input price.
+
+## OpenAI models
+
+The same gateway serves a chosen set of OpenAI chat models from the hand-maintained `config/models/openai.yaml`: `openai/gpt-6.2-astra`, `openai/gpt-6.2-sol`, `openai/gpt-6.1-terra`, `openai/gpt-6-luna`, `openai/gpt-5.4-mini`, `openai/gpt-5.4-nano`, `openai/gpt-4.1-mini` and `openai/gpt-4o-mini`, all with vision, tools and JSON mode. Put `OPENAI_API_KEY` in `.env`; `config/gateway.gemini.yaml` includes the catalog.
+
+The `openai` backend talks to `https://api.openai.com/v1`, requires HTTPS outside loopback, probes with one `/models` call a minute and asks for stream usage. It adapts requests to the newer models: `max_tokens` is sent as `max_completion_tokens` (GPT-5 and later refuse the old name), and for GPT-6 and o-series models, which reason before replying, it drops `temperature`, `top_p`, `presence_penalty` and `frequency_penalty`, which those models reject unless left at their defaults. `stop` and `logprobs` are passed through and fail on those models, since dropping them would change the reply.
+
+Accounts pay OpenAI's Standard list price plus the markup, with cached input at the full input price. GPT-6 and GPT-5.x cost more above 272K input tokens, so their `contextWindow` stops at 272000 and longer prompts are refused rather than billed at the short-context price.
 
 ## Accounts and credits
 
