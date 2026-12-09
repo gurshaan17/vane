@@ -1,0 +1,44 @@
+# Production gateway on Railway (or any container host) behind HTTPS, with the
+# dashboard image (apps/dashboard/Dockerfile) in front of it. Same models,
+# accounts and billing as gateway.gemini.yaml.
+# Needs GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENAI_API_KEY, MONGODB_URI and
+# KEY_ADMIN_SHA256 in the host's environment. Run with
+# GATEWAY_CONFIG=/app/config/gateway.production.yaml.
+server:
+  port: 8080
+  adminPort: 8082
+  # Listen on the private network so the dashboard can reach the admin plane.
+  # Give port 8082 no public domain; it also requires the operator key.
+  adminHost: '::'
+  # The host's HTTPS proxy sets X-Forwarded-For; sign-up and login limits use it.
+  trustProxy: true
+include:
+  - models/gemini.yaml
+  - models/deepseek.yaml
+  - models/openai.yaml
+# MongoDB for accounts (MONGODB_DB overrides the name).
+database:
+  uriEnv: MONGODB_URI
+  name: vane
+  nameEnv: MONGODB_DB
+# Callers need an account API key, a session cookie or a key below; nothing is open.
+accounts:
+  signupGrantUsd: 1
+billing:
+  # Accounts pay the provider's list price (models[].pricing) plus 10%.
+  markup: 0.1
+auth:
+  keys:
+    # The operator's key: the admin plane (users, credits, stats) and the API, unbilled.
+    - id: admin
+      name: Operator
+      hashEnv: KEY_ADMIN_SHA256
+      roles: [admin, client]
+      allowedModels: ['*']
+      limits: { rpm: 600, tpm: 2000000, maxConcurrent: 32 }
+selector:
+  # auto sends here first; other models are fallbacks if it fails or is limited.
+  preferredModel: gemini/gemini-3.1-flash-lite
+resilience:
+  # Thinking models can spend well over 30 s before the first byte of a JSON reply.
+  firstByteTimeoutMs: 90000

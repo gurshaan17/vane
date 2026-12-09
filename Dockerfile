@@ -10,6 +10,7 @@ COPY apps/dashboard/package.json apps/dashboard/
 RUN pnpm install --frozen-lockfile
 COPY packages packages
 COPY apps apps
+COPY config config
 RUN pnpm build
 
 FROM node:22.19.0-alpine
