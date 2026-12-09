@@ -56,6 +56,36 @@ interface BackendProfile {
   listedModelPrefix?: string;
   /** Ask for the final usage chunk on streams so token quotas use actual counts. */
   requestStreamUsage: boolean;
+  /** Rewrites the outgoing body for the backend's dialect, in place. */
+  adaptBody?: (payload: Record<string, unknown>, upstreamModel: string) => void;
+}
+
+/**
+ * Sampling knobs OpenAI's reasoning models (GPT-6 and the o-series) reject
+ * unless left at their defaults. They only change how varied the wording is,
+ * so they are dropped rather than failing the request; parameters that change
+ * the contract of the reply (stop, logprobs) are left to fail visibly.
+ */
+const FIXED_SAMPLING = [
+  'temperature',
+  'top_p',
+  'presence_penalty',
+  'frequency_penalty',
+] as const;
+const OPENAI_REASONING_MODEL = /^(gpt-6|o\d)/;
+
+/** OpenAI's chat API, where newer models refuse the older field names. */
+export function adaptOpenAIBody(
+  payload: Record<string, unknown>,
+  upstreamModel: string,
+) {
+  // Every OpenAI chat model accepts max_completion_tokens; GPT-5 and later refuse max_tokens.
+  if (payload.max_tokens !== undefined) {
+    payload.max_completion_tokens ??= payload.max_tokens;
+    delete payload.max_tokens;
+  }
+  if (OPENAI_REASONING_MODEL.test(upstreamModel))
+    for (const field of FIXED_SAMPLING) delete payload[field];
 }
 const profiles = {
   mock: {
@@ -78,6 +108,13 @@ const profiles = {
     modelsPath: '/models',
     requestStreamUsage: true,
   },
+  // OpenAI itself: baseUrl is https://api.openai.com/v1.
+  openai: {
+    chatPath: '/chat/completions',
+    modelsPath: '/models',
+    requestStreamUsage: true,
+    adaptBody: adaptOpenAIBody,
+  },
 } satisfies Record<string, BackendProfile>;
 
 export function createWorkerAdapter(
@@ -92,6 +129,8 @@ export function createWorkerAdapter(
     return new OpenAICompatibleAdapter(worker, timeouts, profiles.gemini);
   if (worker.backend === 'deepseek')
     return new OpenAICompatibleAdapter(worker, timeouts, profiles.deepseek);
+  if (worker.backend === 'openai')
+    return new OpenAICompatibleAdapter(worker, timeouts, profiles.openai);
   throw new Error(`The ${worker.backend} backend is not implemented`);
 }
 
@@ -251,6 +290,7 @@ export class OpenAICompatibleAdapter implements WorkerAdapter {
         const payload = { ...request.body };
         delete payload.gateway;
         payload.model = this.worker.models[request.model];
+        this.profile.adaptBody?.(payload, payload.model as string);
         if (
           streaming &&
           this.profile.requestStreamUsage &&

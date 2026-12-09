@@ -48,12 +48,12 @@ export const modelSpecSchema = z
       .optional(),
   })
   .strict();
-const HOSTED_BACKENDS = new Set(['gemini', 'deepseek']);
+const HOSTED_BACKENDS = new Set(['gemini', 'deepseek', 'openai']);
 export const workerConfigSchema = z
   .object({
     id,
     baseUrl: httpUrl,
-    backend: z.enum(['vllm', 'ollama', 'mock', 'gemini', 'deepseek']),
+    backend: z.enum(['vllm', 'ollama', 'mock', 'gemini', 'deepseek', 'openai']),
     models: z
       .record(id, id)
       .refine(
