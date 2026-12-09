@@ -16,6 +16,7 @@ import {
   type Conversation,
   type ReplyMeta,
 } from '../chat/history.js';
+import { Markdown } from '../chat/Markdown.js';
 import { streamChat } from '../chat/stream.js';
 import {
   ArrowUpIcon,
@@ -501,7 +502,7 @@ function Message({
   return (
     <div className="message assistant">
       {message.content ? (
-        <div className="reply">{message.content}</div>
+        <Markdown text={message.content} />
       ) : streaming ? (
         <div className="muted thinking">Thinking…</div>
       ) : null}
