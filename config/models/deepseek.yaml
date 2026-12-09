@@ -1,0 +1,58 @@
+# DeepSeek models served as deepseek/<name>. Hand-maintained: DeepSeek lists
+# only two chat models, so there is no sync script. Check the list with
+#   curl https://api.deepseek.com/models -H "Authorization: Bearer $DEEPSEEK_API_KEY"
+#
+# pricing is DeepSeek's peak list price in USD per million tokens (cache-miss
+# input; output includes thinking tokens), from
+# https://api-docs.deepseek.com/quick_start/pricing as of 2026-12-09.
+# Accounts pay this plus billing.markup at all hours, though DeepSeek charges
+# half off-peak, and cache-hit input is billed at the same cache-miss price.
+models:
+  - id: deepseek/deepseek-flash
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - vision
+      - tools
+      - json_mode
+    contextWindow: 1048576
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 0.3
+      outputPer1M: 1.2
+  - id: deepseek/deepseek-v4-pro
+    aliases: []
+    capabilities:
+      - chat
+      - streaming
+      - tools
+      - json_mode
+    contextWindow: 1048576
+    qualitySource: placeholder
+    quality:
+      chat: 0.5
+    baseline:
+      ttftMs: 1000
+      tokensPerSec: 100
+    pricing:
+      inputPer1M: 1.32
+      outputPer1M: 3.96
+workers:
+  - id: deepseek
+    backend: deepseek
+    baseUrl: https://api.deepseek.com
+    apiKeyEnv: DEEPSEEK_API_KEY
+    maxConcurrency: 8
+    health:
+      probeIntervalMs: 60000
+      probeTimeoutMs: 10000
+      degradedLatencyMs: 5000
+    models:
+      deepseek/deepseek-flash: deepseek-flash
+      deepseek/deepseek-v4-pro: deepseek-v4-pro

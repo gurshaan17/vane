@@ -1,12 +1,14 @@
-# Gateway serving every Gemini model in config/models/gemini.yaml as gemini/<name>,
+# Gateway serving every Gemini model in config/models/gemini.yaml as gemini/<name>
+# and the DeepSeek models in config/models/deepseek.yaml as deepseek/<name>,
 # with self-service accounts: sign-up, API keys and pay-per-token credits.
-# Needs GEMINI_API_KEY, MONGODB_URI and KEY_ADMIN_SHA256 (from .env).
-# Regenerate the catalog with `pnpm models:sync gemini`.
+# Needs GEMINI_API_KEY, DEEPSEEK_API_KEY, MONGODB_URI and KEY_ADMIN_SHA256 (from .env).
+# Regenerate the Gemini catalog with `pnpm models:sync gemini`.
 server:
   port: 8080
   adminPort: 8082
 include:
   - models/gemini.yaml
+  - models/deepseek.yaml
 # MongoDB for accounts (MONGODB_DB overrides the name).
 database:
   uriEnv: MONGODB_URI
@@ -19,7 +21,7 @@ accounts:
     # Local development runs over plain HTTP. Remove this line behind HTTPS.
     secureCookie: false
 billing:
-  # Accounts pay Google's list price (models[].pricing) plus 10%.
+  # Accounts pay the provider's list price (models[].pricing) plus 10%.
   markup: 0.1
 auth:
   keys:

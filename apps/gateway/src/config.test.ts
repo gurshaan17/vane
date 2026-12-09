@@ -41,12 +41,13 @@ describe('configuration', () => {
     expect(config.server.adminHost).toBe('0.0.0.0');
     expect(config.observability.otlpEndpoint).toBe('http://jaeger:4318');
   });
-  it('loads the Gemini configuration with its generated catalog', async () => {
+  it('loads the hosted configuration with the Gemini and DeepSeek catalogs', async () => {
     const path = fileURLToPath(
       new URL('../../../config/gateway.gemini.yaml', import.meta.url),
     );
     const secrets = {
       GEMINI_API_KEY: 'test-key',
+      DEEPSEEK_API_KEY: 'deepseek-key',
       MONGODB_URI: 'mongodb://localhost',
       KEY_ADMIN_SHA256: 'a'.repeat(64),
     };
@@ -56,15 +57,30 @@ describe('configuration', () => {
     expect(config.billing.markup).toBe(0.1);
     // Accounts can use only priced models; at least some are priced.
     expect(config.models.some((model) => model.pricing)).toBe(true);
-    expect(config.workers).toHaveLength(1);
-    const [worker] = config.workers;
-    expect(worker).toMatchObject({ backend: 'gemini', apiKey: 'test-key' });
-    expect(config.models.length).toBeGreaterThan(0);
+    expect(config.workers.map((worker) => worker.backend)).toEqual([
+      'gemini',
+      'deepseek',
+    ]);
+    const [gemini, deepseek] = config.workers;
+    expect(gemini.apiKey).toBe('test-key');
+    expect(deepseek.apiKey).toBe('deepseek-key');
+    expect(config.models.length).toBeGreaterThan(2);
     for (const model of config.models) {
-      expect(model.id).toMatch(/^gemini\/(gemini|gemma)-/);
+      expect(model.id).toMatch(/^(gemini\/(gemini|gemma)|deepseek\/deepseek)-/);
       expect(model.id).not.toMatch(/preview|experimental|latest/);
-      expect(worker.models[model.id]).toBe(model.id.slice('gemini/'.length));
+      const [provider, name] = model.id.split('/');
+      const worker = provider === 'gemini' ? gemini : deepseek;
+      expect(worker.models[model.id]).toBe(name);
     }
+    // Both DeepSeek models are offered to accounts at their peak price.
+    expect(
+      config.models
+        .filter((model) => model.id.startsWith('deepseek/'))
+        .map((model) => [model.id, model.pricing]),
+    ).toEqual([
+      ['deepseek/deepseek-flash', { inputPer1M: 0.3, outputPer1M: 1.2 }],
+      ['deepseek/deepseek-v4-pro', { inputPer1M: 1.32, outputPer1M: 3.96 }],
+    ]);
     for (const name of Object.keys(secrets))
       await expect(
         loadConfig(path, { ...secrets, [name]: undefined }),

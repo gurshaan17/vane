@@ -80,6 +80,12 @@ The gateway can serve every stable Gemini chat model your Google AI Studio key c
 
 The `gemini` backend talks to Google's OpenAI-compatible endpoint with the key as a bearer token, requires HTTPS outside loopback, uses one `/models` call as its health probe (once a minute while serving) and asks for stream usage so token quotas use real counts. Generated specs carry placeholder quality, so `auto` mostly chooses on latency and cost until overrides add real scores. Gemini models advertise chat, streaming, vision, tools and JSON mode; Gemma models chat and streaming only, and include their reasoning inline in the reply.
 
+## DeepSeek models
+
+The same gateway also serves DeepSeek's two chat models, `deepseek/deepseek-flash` (DeepSeek-V4.1-Flash, accepts images) and `deepseek/deepseek-v4-pro` (DeepSeek-V4-Pro, text only), from the hand-maintained `config/models/deepseek.yaml`. Put `DEEPSEEK_API_KEY` in `.env`; `config/gateway.gemini.yaml` includes the catalog, so `pnpm start:gemini` serves Gemini and DeepSeek together and `auto` may choose either.
+
+The `deepseek` backend talks to `https://api.deepseek.com` with the key as a bearer token, requires HTTPS outside loopback, probes with one `/models` call a minute and asks for stream usage. Both models think by default and return the thinking as `reasoning_content`; thinking tokens are counted in `completion_tokens` and billed as output. Accounts pay DeepSeek's peak price plus the markup at every hour (DeepSeek charges half off-peak), and cached input at the full input price.
+
 ## Accounts and credits
 
 With `database` and `accounts` sections (as in `config/gateway.gemini.yaml`), people sign up with an email and password, get $1 of credit, create API keys and pay per token. Nothing is open: every API call needs an account key, a session cookie or a configured key. See [docs/ACCOUNTS_PLAN.md](docs/ACCOUNTS_PLAN.md) for the design.
