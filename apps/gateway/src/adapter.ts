@@ -124,6 +124,15 @@ export class UpstreamError extends GatewayError {
   }
 }
 
+/**
+ * The provider refused the gateway's own credentials: a revoked key (401),
+ * an exhausted prepaid balance (402, DeepSeek) or a forbidden project (403).
+ * The caller did nothing wrong, so these fail over and count against the
+ * worker like an outage rather than reaching the client as its own error.
+ */
+export const providerAccountFailure = (status: number | undefined) =>
+  status === 401 || status === 402 || status === 403;
+
 export const retryAfterSeconds = (ms: number) =>
   String(Math.max(1, Math.ceil(ms / 1000)));
 
@@ -270,7 +279,8 @@ export class OpenAICompatibleAdapter implements WorkerAdapter {
         else response.body.destroy();
         throw new UpstreamError(
           'http',
-          [429, 502, 503, 504].includes(response.statusCode),
+          [429, 502, 503, 504].includes(response.statusCode) ||
+            providerAccountFailure(response.statusCode),
           response.statusCode,
           delay,
         );

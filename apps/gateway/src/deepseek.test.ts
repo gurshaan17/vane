@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import { validateConfig } from '@gateway/shared';
 import { createWorkerAdapter } from './adapter.js';
+import { createApp } from './app.js';
 import { resolveSecrets } from './config.js';
 
 const closers: Array<() => Promise<unknown>> = [];
@@ -38,7 +39,7 @@ const settings = (baseUrl: string) =>
   });
 
 /** DeepSeek's OpenAI-format API as observed: bare model IDs at /models, no /health. */
-async function fakeDeepSeek() {
+async function fakeDeepSeek(state: { chatStatus?: number } = {}) {
   const server = Fastify({ logger: false });
   closers.push(() => server.close());
   const requests: Array<{ method: string; url: string; auth?: string }> = [];
@@ -60,6 +61,10 @@ async function fakeDeepSeek() {
   server.post('/chat/completions', async (req, reply) => {
     const body = req.body as Record<string, unknown>;
     bodies.push(body);
+    if (state.chatStatus)
+      return reply.code(state.chatStatus).send({
+        error: { message: 'Insufficient Balance', type: 'unknown_error' },
+      });
     if (body.stream) {
       reply.raw.writeHead(200, { 'content-type': 'text/event-stream' });
       reply.raw.write(
@@ -148,5 +153,74 @@ describe('deepseek adapter', () => {
       'deepseek-flash',
     ]);
     expect(deepseek.bodies[1].stream_options).toEqual({ include_usage: true });
+  });
+});
+
+describe('deepseek account failures', () => {
+  it('fails auto over to another provider when the DeepSeek balance runs out', async () => {
+    const deepseekState: { chatStatus?: number } = {};
+    const deepseek = await fakeDeepSeek(deepseekState);
+    const backup = await fakeDeepSeek();
+    const app = createApp(
+      resolveSecrets(
+        validateConfig({
+          logging: { level: 'silent' },
+          resilience: { maxAttempts: 3 },
+          models: [
+            { ...model('deepseek/deepseek-flash'), quality: { chat: 0.9 } },
+            { ...model('backup/model'), quality: { chat: 0.5 } },
+          ],
+          workers: [
+            {
+              id: 'deepseek',
+              backend: 'deepseek',
+              baseUrl: deepseek.baseUrl,
+              apiKeyEnv: 'DEEPSEEK_API_KEY',
+              models: { 'deepseek/deepseek-flash': 'deepseek-flash' },
+              maxConcurrency: 4,
+            },
+            {
+              id: 'backup',
+              backend: 'deepseek',
+              baseUrl: backup.baseUrl,
+              apiKeyEnv: 'DEEPSEEK_API_KEY',
+              models: { 'backup/model': 'deepseek-v4-pro' },
+              maxConcurrency: 4,
+            },
+          ],
+        }),
+        { DEEPSEEK_API_KEY: 'deepseek-secret' },
+      ),
+    );
+    closers.push(() => app.close());
+    const url = await app.listen({ port: 0, host: '127.0.0.1' });
+    const send = (modelId: string) =>
+      fetch(`${url}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: modelId,
+          messages: [{ role: 'user', content: `Hi ${Math.random()}` }],
+        }),
+      });
+    await vi.waitFor(
+      async () =>
+        expect((await send('deepseek/deepseek-flash')).status).toBe(200),
+      { timeout: 5000 },
+    );
+    // DeepSeek starts answering 402: the prepaid balance is spent.
+    deepseek.bodies.length = 0;
+    deepseekState.chatStatus = 402;
+    const response = await send('auto');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-gateway-model')).toBe('backup/model');
+    expect(response.headers.get('x-gateway-fallback')).toBe('true');
+    expect(deepseek.bodies).toHaveLength(1);
+    // Asked for by name, it is the gateway's fault, never the caller's.
+    const named = await send('deepseek/deepseek-flash');
+    expect(named.status).toBe(502);
+    expect(await named.json()).toMatchObject({
+      error: { code: 'upstream_error', type: 'server_error' },
+    });
   });
 });

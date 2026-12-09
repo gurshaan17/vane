@@ -1,7 +1,11 @@
 import type { GatewayRequest, RouteContext } from '@gateway/shared';
 import type { ResolvedConfig } from './config.js';
 import { GatewayError } from './errors.js';
-import { UpstreamError, modelRateLimited } from './adapter.js';
+import {
+  UpstreamError,
+  modelRateLimited,
+  providerAccountFailure,
+} from './adapter.js';
 import { WorkerRegistry, type WorkerOutcome } from './registry.js';
 import {
   WorkerRouter,
@@ -376,7 +380,8 @@ export function createWorkerDispatch(
             !cancelled &&
             (!(error instanceof UpstreamError) ||
               error.status === undefined ||
-              error.status >= 500),
+              error.status >= 500 ||
+              providerAccountFailure(error.status)),
           latencyMs: Date.now() - startedAt,
         });
         if (request.signal.aborted) throw request.signal.reason;
