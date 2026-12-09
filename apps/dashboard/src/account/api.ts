@@ -1,6 +1,8 @@
 import type {
   AccountKey,
   AccountUser,
+  Chat,
+  ChatSummary,
   ListedModel,
   UsagePage,
 } from '@gateway/shared';
@@ -27,7 +29,7 @@ export interface CallOptions {
  * the browser attaches by itself; nothing secret is held in script.
  */
 export async function call<T>(
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
   options: CallOptions = {},
@@ -106,4 +108,28 @@ export const account = {
     ),
   models: (options?: CallOptions) =>
     call<{ data: ListedModel[] }>('GET', '/v1/models', undefined, options),
+  /** Playground conversations saved to the account, most recent first. */
+  chats: (options?: CallOptions) =>
+    call<{ chats: ChatSummary[] }>('GET', '/account/chats', undefined, options),
+  chat: (id: string, options?: CallOptions) =>
+    call<{ chat: Chat }>(
+      'GET',
+      `/account/chats/${encodeURIComponent(id)}`,
+      undefined,
+      options,
+    ),
+  /** Creates or replaces the conversation with this id. */
+  saveChat: (
+    id: string,
+    chat: Pick<Chat, 'title' | 'model' | 'messages'>,
+    options?: CallOptions,
+  ) =>
+    call<{ chat: ChatSummary }>(
+      'PUT',
+      `/account/chats/${encodeURIComponent(id)}`,
+      chat,
+      options,
+    ),
+  deleteChat: (id: string) =>
+    call<undefined>('DELETE', `/account/chats/${encodeURIComponent(id)}`),
 };

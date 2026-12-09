@@ -1,63 +1,109 @@
-/** A conversation in the playground, kept only in this browser. */
+import type {
+  ChatReplyMeta,
+  ChatSummary,
+  SavedChatMessage,
+} from '@gateway/shared';
+
+export type ChatMessage = SavedChatMessage;
+export type ReplyMeta = ChatReplyMeta;
+
+/**
+ * A conversation in the playground, saved to the account. `messages` is
+ * undefined until the conversation is opened and fetched.
+ */
 export interface Conversation {
   id: string;
   title: string;
   model: string;
-  messages: ChatMessage[];
+  messages?: ChatMessage[];
+  /** Milliseconds since the epoch. */
   updatedAt: number;
 }
 
-export interface ChatMessage {
-  role: 'user' | 'assistant';
-  content: string;
-  /** Assistant replies only. */
-  meta?: ReplyMeta;
-}
-
-export interface ReplyMeta {
-  model?: string;
-  inputTokens?: number;
-  outputTokens?: number;
-  /** What the reply cost, in micro-dollars; 0 for a cached reply. */
-  costMicros?: number;
-  cached?: boolean;
-  stopped?: boolean;
-  error?: string;
-}
-
-const LIMIT = 50;
-const storageKey = (userId: string) => `vane-chat:${userId}`;
-
-/** Conversations for one user, newest first; empty if storage is unusable. */
-export function loadConversations(userId: string): Conversation[] {
-  try {
-    const raw = localStorage.getItem(storageKey(userId));
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed)
-      ? (parsed as Conversation[]).filter(
-          (c) => c && typeof c.id === 'string' && Array.isArray(c.messages),
-        )
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Save the newest conversations, dropping the oldest past the limit. */
-export function saveConversations(userId: string, list: Conversation[]) {
-  const kept = [...list]
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, LIMIT);
-  try {
-    localStorage.setItem(storageKey(userId), JSON.stringify(kept));
-  } catch {
-    // Full or disabled storage: history lasts for this page only.
-  }
-  return kept;
-}
+export const fromSummary = (summary: ChatSummary): Conversation => ({
+  id: summary.id,
+  title: summary.title,
+  model: summary.model,
+  updatedAt: Date.parse(summary.updatedAt),
+});
 
 /** A short title from the first message. */
 export function titleFrom(text: string) {
   const line = text.trim().split('\n')[0] ?? '';
   return line.length > 48 ? `${line.slice(0, 47)}…` : line || 'New chat';
+}
+
+/** Where earlier versions kept history, in this browser only. */
+const legacyKey = (userId: string) => `vane-chat:${userId}`;
+const CHAT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** The server's per-conversation message limit. */
+const MAX_MESSAGES = 500;
+
+/** Conversations an earlier version saved in this browser; empty if none or unreadable. */
+export function legacyConversations(
+  userId: string,
+): Array<Conversation & { messages: ChatMessage[] }> {
+  try {
+    const raw = localStorage.getItem(legacyKey(userId));
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((item) => {
+      const c = item as Partial<Conversation> | null;
+      if (
+        !c ||
+        typeof c.id !== 'string' ||
+        !CHAT_ID.test(c.id) ||
+        !Array.isArray(c.messages) ||
+        !c.messages.length
+      )
+        return [];
+      const messages = c.messages.slice(-MAX_MESSAGES);
+      return [
+        {
+          id: c.id,
+          title:
+            typeof c.title === 'string' && c.title.trim()
+              ? c.title
+              : titleFrom(messages[0]?.content ?? ''),
+          model: typeof c.model === 'string' && c.model ? c.model : 'auto',
+          updatedAt: typeof c.updatedAt === 'number' ? c.updatedAt : 0,
+          messages,
+        },
+      ];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Upload browser-only history to the account once, oldest first so the
+ * newest stays on top, then forget it. Conversations already on the account
+ * are left alone. If any upload fails the browser copy is kept for next time.
+ */
+export async function migrateLegacy(
+  userId: string,
+  onAccount: ReadonlySet<string>,
+  save: (
+    conversation: Conversation & { messages: ChatMessage[] },
+  ) => Promise<unknown>,
+) {
+  const pending = legacyConversations(userId)
+    .filter((c) => !onAccount.has(c.id))
+    .sort((a, b) => a.updatedAt - b.updatedAt);
+  let uploaded = 0;
+  for (const conversation of pending) {
+    try {
+      await save(conversation);
+      uploaded++;
+    } catch {
+      return uploaded;
+    }
+  }
+  try {
+    localStorage.removeItem(legacyKey(userId));
+  } catch {
+    // Unusable storage; nothing to forget.
+  }
+  return uploaded;
 }

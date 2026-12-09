@@ -9,8 +9,8 @@ import type { ListedModel } from '@gateway/shared';
 import { account, ApiError } from '../account/api.js';
 import { useSession, useUser } from '../account/session.js';
 import {
-  loadConversations,
-  saveConversations,
+  fromSummary,
+  migrateLegacy,
   titleFrom,
   type ChatMessage,
   type Conversation,
@@ -63,16 +63,20 @@ function rememberedModel() {
   }
 }
 
-/** Chat with any model on the account's credit. History stays in this browser. */
+/** Chat with any model on the account's credit. Conversations are saved to the account. */
 export function ChatPage() {
   const user = useUser();
   const { refresh } = useSession();
   const [models, setModels] = useState<ListedModel[]>();
   const [modelError, setModelError] = useState<string>();
   const [model, setModel] = useState(rememberedModel);
-  const [conversations, setConversations] = useState(() =>
-    loadConversations(user.id),
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [listState, setListState] = useState<'loading' | 'ready' | 'error'>(
+    'loading',
   );
+  const [syncError, setSyncError] = useState<string>();
+  /** Conversations changed since they were last saved to the account. */
+  const unsaved = useRef(new Set<string>());
   const [activeId, setActiveId] = useState<string>();
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -103,10 +107,54 @@ export function ChatPage() {
     return () => abort.abort();
   }, []);
 
-  // Persist between replies, not on every streamed piece.
+  // The account's conversations, after uploading any this browser kept on its own.
   useEffect(() => {
-    if (!busy) saveConversations(user.id, conversations);
-  }, [busy, conversations, user.id]);
+    const abort = new AbortController();
+    const signal = abort.signal;
+    void (async () => {
+      try {
+        let { chats } = await account.chats({ signal });
+        const uploaded = await migrateLegacy(
+          user.id,
+          new Set(chats.map((chat) => chat.id)),
+          ({ id, title, model, messages }) =>
+            account.saveChat(id, { title, model, messages }, { signal }),
+        );
+        if (uploaded) ({ chats } = await account.chats({ signal }));
+        if (signal.aborted) return;
+        const saved = new Set(chats.map((chat) => chat.id));
+        // Keep a chat started while the list was loading.
+        setConversations((local) => [
+          ...local.filter((c) => !saved.has(c.id)),
+          ...chats.map(fromSummary),
+        ]);
+        setListState('ready');
+      } catch {
+        if (!signal.aborted) setListState('error');
+      }
+    })();
+    return () => abort.abort();
+  }, [user.id]);
+
+  // Save between replies, not on every streamed piece.
+  useEffect(() => {
+    if (busy) return;
+    for (const id of [...unsaved.current]) {
+      unsaved.current.delete(id);
+      const c = conversations.find((item) => item.id === id);
+      if (!c?.messages) continue;
+      account
+        .saveChat(id, { title: c.title, model: c.model, messages: c.messages })
+        .then(
+          () => setSyncError(undefined),
+          () => {
+            // Retried with the next change to this chat.
+            unsaved.current.add(id);
+            setSyncError('This chat could not be saved to your account.');
+          },
+        );
+    }
+  }, [busy, conversations]);
 
   // Stop a reply that is still streaming when leaving the page.
   useEffect(() => () => controller.current?.abort(), []);
@@ -126,15 +174,15 @@ export function ChatPage() {
   ) =>
     update(id, (c) => ({
       ...c,
-      messages: c.messages.map((m, i) =>
-        i === c.messages.length - 1 ? change(m) : m,
+      messages: c.messages?.map((m, i, all) =>
+        i === all.length - 1 ? change(m) : m,
       ),
     }));
 
   const send = async (event?: FormEvent) => {
     event?.preventDefault();
     const text = draft.trim();
-    if (!text || busy || !selected) return;
+    if (!text || busy || !selected || (active && !active.messages)) return;
     const history = (active?.messages ?? []).filter(
       (m) => m.content && !m.meta?.error,
     );
@@ -205,6 +253,7 @@ export function ChatPage() {
     } finally {
       patchReply(id, (reply) => ({ ...reply, meta }));
       update(id, (c) => ({ ...c, updatedAt: timestamp() }));
+      unsaved.current.add(id);
       controller.current = null;
       setBusy(false);
       void refresh();
@@ -225,6 +274,27 @@ export function ChatPage() {
   const remove = (id: string) => {
     setConversations((list) => list.filter((c) => c.id !== id));
     if (id === activeId) setActiveId(undefined);
+    unsaved.current.delete(id);
+    account.deleteChat(id).catch((error: unknown) => {
+      // Never saved, or already gone: nothing to delete.
+      if (!(error instanceof ApiError && error.status === 404))
+        setSyncError('This chat could not be deleted from your account.');
+    });
+  };
+
+  /** Show a conversation, fetching its messages the first time. */
+  const open = async (id: string) => {
+    const conversation = conversations.find((c) => c.id === id);
+    setActiveId(id);
+    if (conversation) chooseModel(conversation.model);
+    if (conversation?.messages) return;
+    try {
+      const { chat } = await account.chat(id);
+      update(id, (c) => ({ ...c, messages: chat.messages }));
+    } catch {
+      setSyncError('This chat could not be opened. Try again.');
+      setActiveId((current) => (current === id ? undefined : current));
+    }
   };
 
   const chooseModel = (id: string) => {
@@ -236,7 +306,7 @@ export function ChatPage() {
     }
   };
 
-  const total = active?.messages.reduce(
+  const total = active?.messages?.reduce(
     (sum, m) => sum + (m.meta?.costMicros ?? 0),
     0,
   );
@@ -261,10 +331,7 @@ export function ChatPage() {
                 className="chat-title"
                 disabled={busy}
                 aria-current={c.id === activeId ? 'true' : undefined}
-                onClick={() => {
-                  setActiveId(c.id);
-                  chooseModel(c.model);
-                }}
+                onClick={() => void open(c.id)}
               >
                 {c.title}
               </button>
@@ -281,7 +348,18 @@ export function ChatPage() {
             </li>
           ))}
         </ul>
-        <p className="muted small">Chats are saved in this browser only.</p>
+        {syncError && (
+          <p className="form-error small" role="alert">
+            {syncError}
+          </p>
+        )}
+        <p className="muted small">
+          {listState === 'loading'
+            ? 'Loading your chats…'
+            : listState === 'error'
+              ? 'Your saved chats could not be loaded. Reload to try again.'
+              : 'Chats are saved to your account.'}
+        </p>
       </aside>
 
       <section className="chat">
@@ -350,12 +428,14 @@ export function ChatPage() {
                 prices shown, and the cost appears under the reply.
               </p>
             </div>
+          ) : !active.messages ? (
+            <p className="muted chat-loading">Loading this chat…</p>
           ) : (
-            active.messages.map((message, index) => (
+            active.messages.map((message, index, all) => (
               <Message
                 key={index}
                 message={message}
-                streaming={busy && index === active.messages.length - 1}
+                streaming={busy && index === all.length - 1}
               />
             ))
           )}
@@ -390,7 +470,9 @@ export function ChatPage() {
                 className="send-button"
                 aria-label="Send"
                 title="Send"
-                disabled={!draft.trim() || !selected}
+                disabled={
+                  !draft.trim() || !selected || (!!active && !active.messages)
+                }
               >
                 <ArrowUpIcon />
               </button>
