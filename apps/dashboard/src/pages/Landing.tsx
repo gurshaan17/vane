@@ -7,8 +7,8 @@ import { costMicros, usd } from '../money.js';
 import { navigate } from '../router.js';
 
 /**
- * Providers Vane is built to put behind one API. Gemini and DeepSeek are
- * served today; the others are shown as coming soon, never as available.
+ * Providers Vane is built to put behind one API. Gemini, DeepSeek and OpenAI
+ * are served today; Claude is shown as coming soon, never as available.
  */
 const PROVIDERS = [
   {
@@ -22,7 +22,7 @@ const PROVIDERS = [
     id: 'openai',
     name: 'ChatGPT',
     maker: 'OpenAI',
-    live: false,
+    live: true,
     tilt: 4,
   },
   {
@@ -45,7 +45,8 @@ type ProviderId = (typeof PROVIDERS)[number]['id'];
 
 const PROVIDER_NOTES: Record<ProviderId, string> = {
   claude: 'Anthropic’s Claude models, through the same request format.',
-  openai: 'OpenAI’s GPT models, the ones behind ChatGPT.',
+  openai:
+    'Eight GPT models, from GPT-4o mini to GPT-6.2 Astra, the family behind ChatGPT.',
   gemini:
     'Seven Gemini models today, from 3.1 Flash-Lite to Gemini 4, priced per token.',
   deepseek:
@@ -65,8 +66,9 @@ const exampleCost = costMicros(EXAMPLE_PRICE, EXAMPLE.input, EXAMPLE.output);
 
 /**
  * Example activity, priced exactly as the ledger would charge it at the
- * account prices in config/models/gemini.overrides.yaml and
- * config/models/deepseek.yaml (list price + 10%). Update these with them.
+ * account prices in config/models/gemini.overrides.yaml,
+ * config/models/deepseek.yaml and config/models/openai.yaml (list price + 10%).
+ * Update these with them.
  */
 const LEDGER = (() => {
   const rows = [
@@ -84,10 +86,10 @@ const LEDGER = (() => {
     },
     {
       what: 'Request',
-      model: 'gemini-4-hydrogen',
+      model: 'gpt-6.1-terra',
       tokens: '1,204 / 356',
       delta: -costMicros(
-        { input_per_1m_usd: 1.65, output_per_1m_usd: 8.25 },
+        { input_per_1m_usd: 1.1, output_per_1m_usd: 5.5 },
         1204,
         356,
       ),
@@ -206,8 +208,7 @@ reply = client.chat.completions.create(
           </h1>
           <p className="lp-availability">
             <span className="lp-live-dot" aria-hidden="true" />
-            Gemini and DeepSeek are live today. Claude and ChatGPT are coming
-            soon.
+            Gemini, DeepSeek and ChatGPT are live today. Claude is coming soon.
           </p>
           <p className="lp-lede">
             Vane is one <strong>OpenAI-compatible</strong> endpoint in front of
@@ -559,8 +560,8 @@ function TagIcon() {
 const ROUTES = [
   { model: 'gemini-3.1-flash-lite', status: 'routed here', chosen: true },
   { model: 'deepseek-flash', status: 'healthy' },
+  { model: 'gpt-6.2-sol', status: 'healthy' },
   { model: 'deepseek-v4-pro', status: 'healthy' },
-  { model: 'gemini-4-neon', status: 'healthy' },
 ];
 
 /**

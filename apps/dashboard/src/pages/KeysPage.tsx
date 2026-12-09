@@ -323,9 +323,10 @@ print(reply.choices[0].message.content)`;
       <p className="muted">
         Vane speaks the OpenAI API. Point any OpenAI client at{' '}
         <code>{base}</code> and use your key. Name a model such as{' '}
-        <code>gemini/gemini-3.5-flash-lite</code> or{' '}
-        <code>deepseek/deepseek-flash</code> (all of them, with prices, are at{' '}
-        <code>/v1/models</code>), or pick <code>auto</code> to let Vane choose.
+        <code>gemini/gemini-3.5-flash-lite</code>,{' '}
+        <code>deepseek/deepseek-flash</code> or <code>openai/gpt-6-luna</code>{' '}
+        (all of them, with prices, are at <code>/v1/models</code>), or pick{' '}
+        <code>auto</code> to let Vane choose.
       </p>
       <div className="tabs" role="tablist" aria-label="Example language">
         {(['curl', 'python'] as const).map((name) => (

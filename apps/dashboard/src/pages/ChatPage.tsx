@@ -33,6 +33,7 @@ const PREFERRED = 'gemini/gemini-3.5-flash-lite';
 const PROVIDER_NAMES: Record<string, string> = {
   gemini: 'Google Gemini',
   deepseek: 'DeepSeek',
+  openai: 'OpenAI',
 };
 const providerOf = (id: string) => id.split('/')[0];
 
