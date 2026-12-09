@@ -10,6 +10,8 @@ import {
   redactConfig,
   resolveSecrets,
 } from './config.js';
+import { ModelRegistry } from './models.js';
+import { ModelSelector } from './selector.js';
 
 const localPath = fileURLToPath(
   new URL('../../../config/gateway.yaml', import.meta.url),
@@ -383,5 +385,44 @@ describe('request extensions', () => {
     { extra: true },
   ])('rejects invalid extension %j', (value) => {
     expect(requestExtensionsSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe('hosted auto routing', () => {
+  it('prefers gemini-3.1-flash-lite for every priority and task', async () => {
+    const config = await loadConfig(
+      fileURLToPath(
+        new URL('../../../config/gateway.gemini.yaml', import.meta.url),
+      ),
+      {
+        GEMINI_API_KEY: 'test-key',
+        DEEPSEEK_API_KEY: 'deepseek-key',
+        MONGODB_URI: 'mongodb://localhost',
+        KEY_ADMIN_SHA256: 'a'.repeat(64),
+      },
+    );
+    const selector = new ModelSelector(
+      new ModelRegistry(config.models, config.auth.keys),
+      config.selector,
+    );
+    for (const priority of ['low_latency', 'balanced', 'high_quality'] as const)
+      for (const task of ['chat', 'code', 'reasoning'] as const) {
+        const { modelRanking } = selector.rank(
+          'admin',
+          priority,
+          {
+            task,
+            requiredCapabilities: ['chat'],
+            estimatedPromptTokens: 10,
+            source: 'hint',
+            confidence: 1,
+          },
+          100,
+          () => ({}),
+        );
+        expect(modelRanking[0].model).toBe('gemini/gemini-3.1-flash-lite');
+        // Everything else stays behind it as a fallback.
+        expect(modelRanking.length).toBeGreaterThan(1);
+      }
   });
 });
