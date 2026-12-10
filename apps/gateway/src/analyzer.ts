@@ -57,6 +57,29 @@ function promptText(body: unknown) {
   return parts.join('\n');
 }
 
+/**
+ * The text the task rules read: the latest user message when the body has one,
+ * so earlier turns (such as a code reply) don't decide what a new question is.
+ * Bodies without a user message (prompt, input) fall back to all prompt text.
+ */
+function taskText(body: unknown, text: string) {
+  const messages = record(body)?.messages;
+  if (!Array.isArray(messages)) return text;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = record(messages[i]);
+    if (message?.role !== 'user') continue;
+    const parts: string[] = [];
+    appendPromptPart(parts, message.content);
+    if (Array.isArray(message.content))
+      for (const raw of message.content) {
+        const part = record(raw);
+        if (part?.type === 'text') appendPromptPart(parts, part.text);
+      }
+    return parts.join('\n');
+  }
+  return text;
+}
+
 export function estimatePromptTokens(body: unknown) {
   return Math.ceil(promptText(body).length / CHARS_PER_TOKEN);
 }
@@ -147,7 +170,7 @@ export function analyzeRequest(input: {
     }
   try {
     const text = promptText(input.body);
-    const task = classify(text);
+    const task = classify(taskText(input.body, text));
     return {
       task: task ?? 'chat',
       requiredCapabilities: collectRequirements(

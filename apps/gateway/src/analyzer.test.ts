@@ -117,6 +117,28 @@ describe('task analyzer', () => {
     });
   });
 
+  it('classifies a conversation by its latest user message', () => {
+    const body = {
+      messages: [
+        { role: 'system', content: 'You are helpful.' },
+        { role: 'user', content: 'Write a Python function to reverse a list.' },
+        { role: 'assistant', content: '```python\ndef rev(xs): ...\n```' },
+        { role: 'user', content: 'Prove step by step that 1 + 3 = 2².' },
+      ],
+    };
+    expect(
+      analyzeRequest({ body, endpoint: 'chat', stream: false }),
+    ).toMatchObject({ task: 'reasoning', source: 'rule' });
+    body.messages.push(
+      { role: 'assistant', content: 'Here is a proof.' },
+      { role: 'user', content: 'Why is the sky blue?' },
+    );
+    const analysis = analyzeRequest({ body, endpoint: 'chat', stream: false });
+    expect(analysis).toMatchObject({ task: 'chat', source: 'default' });
+    // The size estimate still counts the whole conversation.
+    expect(analysis.estimatedPromptTokens).toBe(estimatePromptTokens(body));
+  });
+
   it('falls back to chat when nothing matches', () => {
     expect(analyze('Hello there')).toMatchObject({
       task: 'chat',
