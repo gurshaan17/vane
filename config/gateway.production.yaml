@@ -38,9 +38,6 @@ auth:
       roles: [admin, client]
       allowedModels: ['*']
       limits: { rpm: 600, tpm: 2000000, maxConcurrent: 32 }
-selector:
-  # auto sends here first; other models are fallbacks if it fails or is limited.
-  preferredModel: gemini/gemini-3.1-flash-lite
 resilience:
   # Thinking models can spend well over 30 s before the first byte of a JSON reply.
   firstByteTimeoutMs: 90000

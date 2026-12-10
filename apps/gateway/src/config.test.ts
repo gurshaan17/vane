@@ -408,7 +408,7 @@ describe('request extensions', () => {
 });
 
 describe('hosted auto routing', () => {
-  it('prefers gemini-3.1-flash-lite for every priority and task', async () => {
+  it('ranks by score with no operator default for every priority and task', async () => {
     const config = await loadConfig(
       fileURLToPath(
         new URL('../../../config/gateway.gemini.yaml', import.meta.url),
@@ -421,6 +421,7 @@ describe('hosted auto routing', () => {
         KEY_ADMIN_SHA256: 'a'.repeat(64),
       },
     );
+    expect(config.selector.preferredModel).toBeUndefined();
     const selector = new ModelSelector(
       new ModelRegistry(config.models, config.auth.keys),
       config.selector,
@@ -440,8 +441,10 @@ describe('hosted auto routing', () => {
           100,
           () => ({}),
         );
-        expect(modelRanking[0].model).toBe('gemini/gemini-3.1-flash-lite');
-        // Everything else stays behind it as a fallback.
+        // The highest score leads; everything else stays behind it as a fallback.
+        expect(modelRanking[0].score).toBe(
+          Math.max(...modelRanking.map(({ score }) => score)),
+        );
         expect(modelRanking.length).toBeGreaterThan(1);
       }
   });
