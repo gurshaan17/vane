@@ -67,6 +67,7 @@ models:
     qualitySource: placeholder
     quality:
       chat: 0.5
+      code: 1
     baseline:
       ttftMs: 1000
       tokensPerSec: 100

@@ -12,6 +12,7 @@ import {
 } from './config.js';
 import { ModelRegistry } from './models.js';
 import { ModelSelector } from './selector.js';
+import { analyzeRequest } from './analyzer.js';
 
 const localPath = fileURLToPath(
   new URL('../../../config/gateway.yaml', import.meta.url),
@@ -446,6 +447,59 @@ describe('hosted auto routing', () => {
           Math.max(...modelRanking.map(({ score }) => score)),
         );
         expect(modelRanking.length).toBeGreaterThan(1);
+      }
+  });
+
+  it('sends code, reasoning and chat prompts to different models', async () => {
+    const config = await loadConfig(
+      fileURLToPath(
+        new URL('../../../config/gateway.production.yaml', import.meta.url),
+      ),
+      {
+        GEMINI_API_KEY: 'test-key',
+        DEEPSEEK_API_KEY: 'deepseek-key',
+        OPENAI_API_KEY: 'openai-key',
+        MONGODB_URI: 'mongodb://localhost',
+        KEY_ADMIN_SHA256: 'a'.repeat(64),
+      },
+    );
+    const selector = new ModelSelector(
+      new ModelRegistry(config.models, config.auth.keys),
+      config.selector,
+    );
+    const cases = [
+      [
+        'Write a Python function that checks whether a string is a palindrome, with two unit tests.',
+        'code',
+        'openai/gpt-6.1-terra',
+      ],
+      [
+        'Prove step by step that the sum of the first n odd numbers equals n².',
+        'reasoning',
+        'deepseek/deepseek-v4-pro',
+      ],
+      [
+        'Explain in three short sentences why the sky looks blue.',
+        'chat',
+        'gemini/gemini-3.1-flash-lite',
+      ],
+    ] as const;
+    for (const priority of ['balanced', 'high_quality'] as const)
+      for (const [prompt, task, model] of cases) {
+        const analysis = analyzeRequest({
+          body: { messages: [{ role: 'user', content: prompt }] },
+          endpoint: 'chat',
+          stream: true,
+        });
+        expect(analysis.task).toBe(task);
+        const { modelRanking } = selector.rank(
+          'admin',
+          priority,
+          analysis,
+          0,
+          () => ({}),
+        );
+        expect(modelRanking[0].model).toBe(model);
       }
   });
 });

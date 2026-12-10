@@ -23,6 +23,8 @@ include:
 models:
   gemini-3.1-flash-lite:
     pricing: { inputPer1M: 0.25, outputPer1M: 1.5 }
+    # auto's pick for chat; code and reasoning go to OpenAI and DeepSeek.
+    quality: { chat: 1, code: 0.5, reasoning: 0.5 }
   gemini-3.5-flash-lite:
     pricing: { inputPer1M: 0.3, outputPer1M: 2.5 }
   # Promotional price through 2026-12-31; from 2027-01-01 Google charges
