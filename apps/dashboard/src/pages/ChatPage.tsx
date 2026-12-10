@@ -28,7 +28,7 @@ import { Link } from '../Link.js';
 import { costMicros, perMillion, usd } from '../money.js';
 
 const MODEL_KEY = 'vane-chat-model';
-const PREFERRED = 'gemini/gemini-3.5-flash-lite';
+const PREFERRED = 'auto';
 
 /** Display names for the provider prefix of a model ID. */
 const PROVIDER_NAMES: Record<string, string> = {
