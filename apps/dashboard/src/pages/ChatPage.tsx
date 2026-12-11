@@ -22,7 +22,7 @@ import { RoutingDetails } from '../chat/RoutingDetails.js';
 import { streamChat } from '../chat/stream.js';
 import {
   ArrowUpIcon,
-  InfoIcon,
+  ChevronDownIcon,
   PlusIcon,
   StopIcon,
   TrashIcon,
@@ -523,40 +523,21 @@ function Message({
         </p>
       ) : meta && !streaming ? (
         <>
-          <p className="reply-meta muted small">
-            {meta.model && (
-              <span className="reply-model">
-                {meta.model.replace(/^[^/]+\//, '')}
-                {meta.routing && (
-                  <button
-                    type="button"
-                    className="routing-toggle"
-                    aria-expanded={explained}
-                    aria-controls={detailsId}
-                    aria-label="Why this model?"
-                    title="Why this model?"
-                    onClick={() => setExplained((open) => !open)}
-                  >
-                    <InfoIcon />
-                  </button>
-                )}
-              </span>
-            )}
-            {[
-              meta.stopped ? 'Stopped' : undefined,
-              meta.cached
-                ? 'Cached: free'
-                : meta.inputTokens !== undefined
-                  ? `${meta.inputTokens} in · ${meta.outputTokens} out tokens`
-                  : undefined,
-              meta.costMicros !== undefined && !meta.cached
-                ? usd(meta.costMicros)
-                : undefined,
-            ]
-              .filter(Boolean)
-              .map((part, i) => (meta.model || i ? ` · ${part}` : part))
-              .join('')}
-          </p>
+          {meta.routing ? (
+            <button
+              type="button"
+              className="reply-meta reply-meta-toggle muted small"
+              aria-expanded={explained}
+              aria-controls={detailsId}
+              title={explained ? 'Hide routing details' : 'Why this model?'}
+              onClick={() => setExplained((open) => !open)}
+            >
+              <span>{replySummary(meta)}</span>
+              <ChevronDownIcon />
+            </button>
+          ) : (
+            <p className="reply-meta muted small">{replySummary(meta)}</p>
+          )}
           {explained && meta.routing && (
             <RoutingDetails
               id={detailsId}
@@ -569,4 +550,22 @@ function Message({
       ) : null}
     </div>
   );
+}
+
+/** The model, tokens and cost of a reply, as one line. */
+function replySummary(meta: ReplyMeta) {
+  return [
+    meta.model?.replace(/^[^/]+\//, ''),
+    meta.stopped ? 'Stopped' : undefined,
+    meta.cached
+      ? 'Cached: free'
+      : meta.inputTokens !== undefined
+        ? `${meta.inputTokens} in · ${meta.outputTokens} out tokens`
+        : undefined,
+    meta.costMicros !== undefined && !meta.cached
+      ? usd(meta.costMicros)
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }

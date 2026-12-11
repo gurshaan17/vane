@@ -69,9 +69,8 @@ export const TrashIcon = () => (
   </Icon>
 );
 
-export const InfoIcon = () => (
-  <Icon width="14" height="14">
-    <circle cx="12" cy="12" r="9" />
-    <path d="M12 11v5M12 8h.01" />
+export const ChevronDownIcon = () => (
+  <Icon width="14" height="14" className="chevron">
+    <path d="m6 9 6 6 6-6" />
   </Icon>
 );
