@@ -72,6 +72,31 @@ describe('streamChat', () => {
     expect(result.cached).toBe(true);
   });
 
+  it('reads the routing explanation and the fallback flag', async () => {
+    const routing = {
+      requested: 'auto',
+      task: 'code',
+      taskSource: 'rule',
+      signal: 'python',
+      priority: 'balanced',
+    };
+    const result = await streamChat(
+      { model: 'auto', messages: [], signal: new AbortController().signal },
+      () => {},
+      sse(['data: [DONE]\n\n'], {
+        'x-gateway-explain': encodeURIComponent(JSON.stringify(routing)),
+        'x-gateway-fallback': 'true',
+      }),
+    );
+    expect(result.routing).toEqual({ ...routing, fallback: true });
+    const garbled = await streamChat(
+      { model: 'auto', messages: [], signal: new AbortController().signal },
+      () => {},
+      sse(['data: [DONE]\n\n'], { 'x-gateway-explain': '%E0%A4%A' }),
+    );
+    expect(garbled.routing).toBeUndefined();
+  });
+
   it('turns error replies and mid-stream errors into ApiErrors', async () => {
     const refused = vi.fn(
       async () =>

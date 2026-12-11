@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type FormEvent,
@@ -17,9 +18,11 @@ import {
   type ReplyMeta,
 } from '../chat/history.js';
 import { Markdown } from '../chat/Markdown.js';
+import { RoutingDetails } from '../chat/RoutingDetails.js';
 import { streamChat } from '../chat/stream.js';
 import {
   ArrowUpIcon,
+  InfoIcon,
   PlusIcon,
   StopIcon,
   TrashIcon,
@@ -230,6 +233,7 @@ export function ChatPage() {
         model: result.model,
         cached: result.cached,
         stopped: abort.signal.aborted,
+        routing: result.routing,
         inputTokens: result.usage?.inputTokens,
         outputTokens: result.usage?.outputTokens,
         costMicros: result.cached
@@ -497,6 +501,8 @@ function Message({
   streaming: boolean;
 }) {
   const { meta } = message;
+  const [explained, setExplained] = useState(false);
+  const detailsId = useId();
   if (message.role === 'user')
     return <div className="message user">{message.content}</div>;
   return (
@@ -516,22 +522,50 @@ function Message({
           {meta.error}
         </p>
       ) : meta && !streaming ? (
-        <p className="reply-meta muted small">
-          {[
-            meta.model?.replace(/^[^/]+\//, ''),
-            meta.stopped ? 'Stopped' : undefined,
-            meta.cached
-              ? 'Cached: free'
-              : meta.inputTokens !== undefined
-                ? `${meta.inputTokens} in · ${meta.outputTokens} out tokens`
+        <>
+          <p className="reply-meta muted small">
+            {meta.model && (
+              <span className="reply-model">
+                {meta.model.replace(/^[^/]+\//, '')}
+                {meta.routing && (
+                  <button
+                    type="button"
+                    className="routing-toggle"
+                    aria-expanded={explained}
+                    aria-controls={detailsId}
+                    aria-label="Why this model?"
+                    title="Why this model?"
+                    onClick={() => setExplained((open) => !open)}
+                  >
+                    <InfoIcon />
+                  </button>
+                )}
+              </span>
+            )}
+            {[
+              meta.stopped ? 'Stopped' : undefined,
+              meta.cached
+                ? 'Cached: free'
+                : meta.inputTokens !== undefined
+                  ? `${meta.inputTokens} in · ${meta.outputTokens} out tokens`
+                  : undefined,
+              meta.costMicros !== undefined && !meta.cached
+                ? usd(meta.costMicros)
                 : undefined,
-            meta.costMicros !== undefined && !meta.cached
-              ? usd(meta.costMicros)
-              : undefined,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </p>
+            ]
+              .filter(Boolean)
+              .map((part, i) => (meta.model || i ? ` · ${part}` : part))
+              .join('')}
+          </p>
+          {explained && meta.routing && (
+            <RoutingDetails
+              id={detailsId}
+              routing={meta.routing}
+              model={meta.model}
+              cached={meta.cached}
+            />
+          )}
+        </>
       ) : null}
     </div>
   );

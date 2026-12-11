@@ -1,3 +1,4 @@
+import type { RoutingExplanation } from '@gateway/shared';
 import { ApiError } from '../account/api.js';
 import { readEvents } from './sse.js';
 
@@ -7,6 +8,22 @@ export interface StreamResult {
   cached: boolean;
   usage?: { inputTokens: number; outputTokens: number };
   finishReason?: string;
+  /** Why the gateway chose the model, from x-gateway-explain. */
+  routing?: RoutingExplanation;
+}
+
+/** The x-gateway-explain header, with the fallback flag; undefined if absent or unreadable. */
+export function readRouting(headers: Headers): RoutingExplanation | undefined {
+  const raw = headers.get('x-gateway-explain');
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(decodeURIComponent(raw)) as RoutingExplanation;
+    if (!parsed || typeof parsed !== 'object' || !parsed.task) return undefined;
+    const fallback = headers.get('x-gateway-fallback');
+    return fallback ? { ...parsed, fallback: fallback === 'true' } : parsed;
+  } catch {
+    return undefined;
+  }
 }
 
 interface Chunk {
@@ -73,6 +90,7 @@ export async function streamChat(
   const result: StreamResult = {
     model: response.headers.get('x-gateway-model') ?? undefined,
     cached: response.headers.get('x-gateway-cache') === 'hit',
+    routing: readRouting(response.headers),
   };
   try {
     for await (const event of readEvents(response.body)) {

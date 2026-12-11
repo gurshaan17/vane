@@ -2741,3 +2741,90 @@ html:has(.lp) body {
     margin-left: 0;
   }
 }
+
+.reply-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.routing-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.1rem;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.routing-toggle:hover,
+.routing-toggle[aria-expanded='true'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.routing-toggle:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 1px;
+}
+
+.routing-details {
+  margin: 0.5rem 0 0;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  background: var(--surface-2);
+  max-width: 40rem;
+}
+
+.routing-details p {
+  margin: 0 0 0.45rem;
+}
+
+.routing-table {
+  width: 100%;
+  margin: 0.5rem 0;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.routing-table th,
+.routing-table td {
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.routing-table th:first-child {
+  text-align: left;
+}
+
+.routing-table thead th {
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+}
+
+.routing-table tr.chosen th,
+.routing-table tr.chosen td {
+  font-weight: 600;
+}
+
+.routing-chosen {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
