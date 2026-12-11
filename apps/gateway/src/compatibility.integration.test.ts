@@ -121,6 +121,16 @@ it('separates incompatible models from compatible models whose workers are unava
   expect(accepted.statusCode).toBe(200);
   expect(accepted.headers['x-gateway-model']).toBe('vision-model');
   expect(accepted.headers['x-gateway-fallback']).toBe('false');
+  expect(
+    JSON.parse(
+      decodeURIComponent(String(accepted.headers['x-gateway-explain'])),
+    ),
+  ).toEqual({
+    requested: 'vision-model',
+    task: 'chat',
+    taskSource: 'default',
+    priority: 'balanced',
+  });
   expect(chatCalls).toBe(1);
 
   const unavailable = await post(image('unserved-model'));
@@ -142,6 +152,16 @@ it('separates incompatible models from compatible models whose workers are unava
   expect(
     finalized.at(-1)?.decision?.modelRanking?.map(({ model }) => model),
   ).toEqual(['vision-model']);
+  expect(
+    JSON.parse(decodeURIComponent(String(auto.headers['x-gateway-explain']))),
+  ).toMatchObject({
+    requested: 'auto',
+    task: 'code',
+    taskSource: 'hint',
+    weights: { quality: 0.4, latency: 0.4, cost: 0.2 },
+    candidates: [{ model: 'vision-model', score: 1 }],
+    considered: 1,
+  });
   const impossible = await post({
     ...image('auto'),
     tools: [{ type: 'function' }],

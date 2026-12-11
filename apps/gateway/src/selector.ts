@@ -101,6 +101,9 @@ export class ModelSelector {
             model,
             qualityFallback,
             qualitySource,
+            quality,
+            latencyMs: Math.round(latency),
+            ...(cost !== undefined && { costPer1k: cost }),
             score:
               weights.quality * ratio(quality, best.quality) +
               weights.latency * ratio(best.latency, latency) +

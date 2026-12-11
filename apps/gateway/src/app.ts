@@ -33,6 +33,12 @@ import type { Coalescer } from './coalescer.js';
 import { registerAccountRoutes } from './accounts/routes.js';
 import { authenticateRequest } from './accounts/principal.js';
 import { chargeMicros } from './billing/pricing.js';
+import {
+  EXPLAIN_HEADER,
+  encodeExplanation,
+  explainRequest,
+  explainSelection,
+} from './explain.js';
 import { meteredUsage } from './billing/service.js';
 import type { AccountStore } from './accounts/store.js';
 
@@ -442,6 +448,12 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
       latencyMs: 0,
     };
     lifecycle.streaming = gatewayRequest.stream;
+    const explanation = explainRequest(
+      body.model,
+      analysis,
+      gatewayRequest.priority,
+    );
+    reply.header(EXPLAIN_HEADER, encodeExplanation(explanation));
     const reuse = reuseKey({
       endpoint: 'chat',
       keyId: principal.keyId,
@@ -575,7 +587,13 @@ export function createApp(config: ResolvedConfig, options: AppOptions = {}) {
           Object.assign(lifecycle.decision, { attempts: 1 }, route);
         lifecycle.addFinalizer(callback);
       },
-      (selection) => Object.assign(lifecycle.decision!, selection),
+      (selection) => {
+        Object.assign(lifecycle.decision!, selection);
+        reply.header(
+          EXPLAIN_HEADER,
+          encodeExplanation(explainSelection(explanation, selection)),
+        );
+      },
       key ? { coalesceKey: key } : undefined,
     );
     lifecycle.signal.throwIfAborted();

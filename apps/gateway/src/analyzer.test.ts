@@ -139,6 +139,17 @@ describe('task analyzer', () => {
     expect(analysis.estimatedPromptTokens).toBe(estimatePromptTokens(body));
   });
 
+  it('reports the text that set the task', () => {
+    expect(analyze('Write a Python function to add two numbers')).toMatchObject(
+      { task: 'code', signal: 'python' },
+    );
+    expect(analyze('Prove that 2 is prime')).toMatchObject({
+      task: 'reasoning',
+      signal: 'prove',
+    });
+    expect(analyze('Hello there')).not.toHaveProperty('signal');
+  });
+
   it('falls back to chat when nothing matches', () => {
     expect(analyze('Hello there')).toMatchObject({
       task: 'chat',

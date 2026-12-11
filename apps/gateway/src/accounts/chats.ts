@@ -1,8 +1,11 @@
-import type {
-  Chat,
-  SavedChatMessage,
-  ChatReplyMeta,
-  ChatSummary,
+import {
+  prioritySchema,
+  taskSchema,
+  type Chat,
+  type SavedChatMessage,
+  type ChatReplyMeta,
+  type ChatSummary,
+  type RoutingExplanation,
 } from '@gateway/shared';
 import { GatewayError } from '../errors.js';
 import type { ChatRecord, ChatSummaryRecord } from './store.js';
@@ -17,6 +20,8 @@ export const CHAT_LIMITS = {
   titleChars: 120,
   modelChars: 128,
   errorChars: 500,
+  signalChars: 40,
+  candidates: 3,
 };
 
 const CHAT_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -46,6 +51,80 @@ const count = (value: unknown) =>
     ? value
     : undefined;
 
+const TASK_SOURCES = new Set(['hint', 'rule', 'classifier', 'default']);
+const fraction = (value: unknown) =>
+  typeof value === 'number' && value >= 0 && value <= 1 ? value : undefined;
+const amount = (value: unknown) =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+
+/** A routing explanation as the gateway sent it; undefined when malformed. */
+function routing(value: unknown): RoutingExplanation | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return undefined;
+  const raw = value as Record<string, unknown>;
+  const task = taskSchema.safeParse(raw.task);
+  const priority = prioritySchema.safeParse(raw.priority);
+  if (
+    typeof raw.requested !== 'string' ||
+    !task.success ||
+    !priority.success ||
+    typeof raw.taskSource !== 'string' ||
+    !TASK_SOURCES.has(raw.taskSource)
+  )
+    return undefined;
+  const result: RoutingExplanation = {
+    requested: raw.requested.slice(0, CHAT_LIMITS.modelChars),
+    task: task.data,
+    taskSource: raw.taskSource as RoutingExplanation['taskSource'],
+    priority: priority.data,
+  };
+  if (typeof raw.signal === 'string')
+    result.signal = raw.signal.slice(0, CHAT_LIMITS.signalChars);
+  const weights = raw.weights as Record<string, unknown> | null | undefined;
+  if (weights && typeof weights === 'object') {
+    const [quality, latency, cost] = [
+      fraction(weights.quality),
+      fraction(weights.latency),
+      fraction(weights.cost),
+    ];
+    if (quality !== undefined && latency !== undefined && cost !== undefined)
+      result.weights = { quality, latency, cost };
+  }
+  if (Array.isArray(raw.candidates))
+    result.candidates = raw.candidates
+      .slice(0, CHAT_LIMITS.candidates)
+      .flatMap((item) => {
+        const c = (item ?? {}) as Record<string, unknown>;
+        const score = amount(c.score);
+        const quality = fraction(c.quality);
+        const latencyMs = amount(c.latencyMs);
+        const costPer1k = amount(c.costPer1k);
+        if (
+          typeof c.model !== 'string' ||
+          score === undefined ||
+          quality === undefined ||
+          latencyMs === undefined
+        )
+          return [];
+        return [
+          {
+            model: c.model.slice(0, CHAT_LIMITS.modelChars),
+            score,
+            quality,
+            latencyMs,
+            ...(costPer1k !== undefined && { costPer1k }),
+          },
+        ];
+      });
+  const considered = count(raw.considered);
+  if (considered !== undefined) result.considered = considered;
+  for (const field of ['placeholderQuality', 'fallback'] as const)
+    if (typeof raw[field] === 'boolean') result[field] = raw[field];
+  return result;
+}
+
 /** Only the fields the web app shows; anything else is dropped, never stored. */
 function meta(value: unknown): ChatReplyMeta | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -62,6 +141,8 @@ function meta(value: unknown): ChatReplyMeta | undefined {
     if (typeof raw[field] === 'boolean') result[field] = raw[field];
   if (typeof raw.error === 'string')
     result.error = raw.error.slice(0, CHAT_LIMITS.errorChars);
+  const explanation = routing(raw.routing);
+  if (explanation) result.routing = explanation;
   return Object.keys(result).length ? result : undefined;
 }
 

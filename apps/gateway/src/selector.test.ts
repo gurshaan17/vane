@@ -104,6 +104,8 @@ it('filters by permission, capability, context, availability and the low-latency
       score: 1,
       qualityFallback: true,
       qualitySource: 'placeholder',
+      quality: 0.7,
+      latencyMs: 100,
     },
   ]);
   expect(() =>

@@ -1,5 +1,7 @@
 /** Shapes of the public account API (/account/*), shared by gateway and UI. */
 
+import type { RoutingExplanation } from './contracts.js';
+
 export interface AccountUser {
   id: string;
   email: string;
@@ -58,6 +60,8 @@ export interface ChatReplyMeta {
   cached?: boolean;
   stopped?: boolean;
   error?: string;
+  /** Why the gateway chose the model. */
+  routing?: RoutingExplanation;
 }
 
 export interface SavedChatMessage {

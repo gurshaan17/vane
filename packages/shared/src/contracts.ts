@@ -77,6 +77,8 @@ export interface TaskAnalysis {
   estimatedPromptTokens: number;
   confidence: number;
   source: 'hint' | 'rule' | 'classifier' | 'default';
+  /** For a rule match, the text in the latest user message that set the task. */
+  signal?: string;
 }
 export interface RouteContext {
   request: GatewayRequest;
@@ -97,6 +99,36 @@ export interface ModelScore {
   score: number;
   qualityFallback: boolean;
   qualitySource: 'placeholder' | 'evaluation';
+  /** The quality score used for the request's task (0–1). */
+  quality: number;
+  /** Expected time to the end of a typical reply, in milliseconds. */
+  latencyMs: number;
+  /** Blended list price per 1,000 tokens in USD; absent when unpriced. */
+  costPer1k?: number;
+}
+/**
+ * Why a request went to its model, sent to callers in the x-gateway-explain
+ * header (URI-encoded JSON) so the playground can show it.
+ */
+export interface RoutingExplanation {
+  /** The model the caller asked for: `auto` or a model ID. */
+  requested: string;
+  task: Task;
+  taskSource: TaskAnalysis['source'];
+  signal?: string;
+  priority: Priority;
+  /** auto only: how quality, latency and cost were weighed. */
+  weights?: ModelSelection['modelWeights'];
+  /** auto only: the best-scoring models, best first. */
+  candidates?: Array<
+    Pick<ModelScore, 'model' | 'score' | 'quality' | 'latencyMs' | 'costPer1k'>
+  >;
+  /** auto only: how many models were able to serve the request. */
+  considered?: number;
+  /** True when any quality score used was a placeholder, not an evaluation. */
+  placeholderQuality?: boolean;
+  /** Set by the client from x-gateway-fallback: a lower-ranked model answered. */
+  fallback?: boolean;
 }
 export interface ModelSelection {
   modelRanking: ModelScore[];

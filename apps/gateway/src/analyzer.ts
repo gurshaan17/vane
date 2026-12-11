@@ -122,14 +122,20 @@ export function collectRequirements(
   return requirements;
 }
 
-function classify(text: string): Task | undefined {
+/** The task the rules give the text, with the text that matched. */
+function classify(text: string): { task: Task; signal: string } | undefined {
   const bounded = text.slice(0, MAX_RULE_CHARS).toLowerCase();
   if (!bounded) return undefined;
-  if (CODE.test(bounded)) return 'code';
-  if (REASONING.test(bounded)) return 'reasoning';
-  if (bounded.length >= LONG_PROMPT_CHARS && SUMMARIZE.test(bounded))
-    return 'summarization';
-  if (EXTRACT.test(bounded)) return 'extraction';
+  const rules: Array<[Task, RegExp, boolean]> = [
+    ['code', CODE, true],
+    ['reasoning', REASONING, true],
+    ['summarization', SUMMARIZE, bounded.length >= LONG_PROMPT_CHARS],
+    ['extraction', EXTRACT, true],
+  ];
+  for (const [task, rule, applies] of rules) {
+    const match = applies ? rule.exec(bounded) : null;
+    if (match) return { task, signal: match[0].trim().slice(0, 40) };
+  }
   return undefined;
 }
 
@@ -170,9 +176,11 @@ export function analyzeRequest(input: {
     }
   try {
     const text = promptText(input.body);
-    const task = classify(taskText(input.body, text));
+    const match = classify(taskText(input.body, text));
+    const task = match?.task;
     return {
       task: task ?? 'chat',
+      ...(match && { signal: match.signal }),
       requiredCapabilities: collectRequirements(
         input.body,
         input.endpoint,
